@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Вход — Журнал вклада{% endblock %}
+{% block title %}Вход для администраторов — Журнал вклада{% endblock %}
 {% block content %}
 <section class="auth-card">
   <div class="auth-brand">
@@ -10,7 +10,7 @@
     </div>
   </div>
   <h1>Вход для администраторов</h1>
-  <p class="muted">Панель доступна только администраторам. Участники смотрят свои записи через Telegram-бота.</p>
+  <p class="muted">Админ-панель доступна только администраторам. Участники входят в свой кабинет отдельно.</p>
   {% if error %}<div class="alert alert--error">{{ error }}</div>{% endif %}
   <form method="post" action="/login" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -24,5 +24,9 @@
     </label>
     <button class="btn btn--primary btn--wide" type="submit">Войти</button>
   </form>
+  <div class="auth-links">
+    <a href="/account/login">Вход для участников</a>
+    <a href="/">На главную</a>
+  </div>
 </section>
 {% endblock %}

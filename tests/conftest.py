@@ -15,14 +15,12 @@ def settings(tmp_path: Path) -> Settings:
     return Settings(
         db_path=tmp_path / "test.db",
         secret_key="test-secret-key-" * 4,
-        bot_username="test_bot",
-        invite_ttl_hours=24,
     )
 
 
 @pytest.fixture
 def app(settings: Settings):
-    return create_app(settings, start_bot=False)
+    return create_app(settings)
 
 
 @pytest.fixture
@@ -56,9 +54,47 @@ def get_csrf(client: TestClient, path: str = "/people") -> str:
 
 def login(client: TestClient, username: str = "admin", password: str = "password123") -> None:
     page = client.get("/login")
+    assert page.status_code == 200, page.text
     response = client.post(
         "/login",
         data={"username": username, "password": password, "csrf_token": extract_csrf(page.text)},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303, response.text
+
+
+def register_user(
+    client: TestClient,
+    login_name: str = "sokol",
+    password: str = "password123",
+    telegram_username: str = "@sokol",
+) -> None:
+    page = client.get("/account/register")
+    assert page.status_code == 200, page.text
+    response = client.post(
+        "/account/register",
+        data={
+            "login": login_name,
+            "password": password,
+            "password_repeat": password,
+            "telegram_username": telegram_username,
+            "csrf_token": extract_csrf(page.text),
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303, response.text
+
+
+def login_user(
+    client: TestClient,
+    login_name: str = "sokol",
+    password: str = "password123",
+) -> None:
+    page = client.get("/account/login")
+    assert page.status_code == 200, page.text
+    response = client.post(
+        "/account/login",
+        data={"login": login_name, "password": password, "csrf_token": extract_csrf(page.text)},
         follow_redirects=False,
     )
     assert response.status_code == 303, response.text

@@ -24,7 +24,7 @@
     </div>
   </form>
   <hr class="divider">
-  <form method="post" action="/entries/{{ entry.id }}/delete" data-confirm="Удалить запись? Она исчезнет из ленты и из бота, но останется в истории изменений.">
+  <form method="post" action="/entries/{{ entry.id }}/delete" data-confirm="Удалить запись? Она исчезнет из ленты, но останется в истории изменений.">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button type="submit" class="btn btn--ghost btn--danger btn--small">Удалить запись</button>
   </form>

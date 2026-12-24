@@ -11,7 +11,8 @@ MAX_TELEGRAM_URL_LENGTH = 255
 MAX_ADMIN_USERNAME_LENGTH = 32
 MIN_PASSWORD_LENGTH = 8
 
-_ADMIN_USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
+_USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
+_TELEGRAM_USERNAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{2,31}$")
 _ALLOWED_TELEGRAM_HOSTS = {"t.me", "www.t.me", "telegram.me", "www.telegram.me"}
 
 
@@ -21,11 +22,20 @@ class ValidationError(ValueError):
 
 def validate_admin_username(value: str) -> str:
     username = (value or "").strip()
-    if not _ADMIN_USERNAME_RE.fullmatch(username):
+    if not _USERNAME_RE.fullmatch(username):
         raise ValidationError(
             "Логин администратора: 3–32 символа, только латинские буквы, цифры, точка, дефис и подчёркивание."
         )
     return username
+
+
+def validate_user_login(value: str) -> str:
+    login = (value or "").strip()
+    if not _USERNAME_RE.fullmatch(login):
+        raise ValidationError(
+            "Логин: 3–32 символа, только латинские буквы, цифры, точка, дефис и подчёркивание."
+        )
+    return login
 
 
 def validate_password(value: str) -> str:
@@ -74,6 +84,27 @@ def normalize_telegram_url(value: str) -> str | None:
     if not parsed.path or parsed.path == "/":
         raise ValidationError("В ссылке на Telegram должен быть указан профиль или чат.")
     return raw
+
+
+def validate_telegram_username(value: str) -> str:
+    """Проверяет юзернейм для заявки и возвращает ссылку https://t.me/username."""
+    raw = (value or "").strip()
+    if not raw:
+        raise ValidationError("Укажите Telegram-юзернейм.")
+    if raw.startswith("@"):
+        username = raw[1:]
+    elif raw.startswith(("https://", "http://", "t.me/", "telegram.me/")):
+        parsed_url = urlparse(normalize_telegram_url(raw) or "")
+        if parsed_url.query or parsed_url.fragment or parsed_url.path.count("/") != 1:
+            raise ValidationError("Укажите только юзернейм, например @username.")
+        username = parsed_url.path.lstrip("/")
+    else:
+        username = raw
+    if not _TELEGRAM_USERNAME_RE.fullmatch(username):
+        raise ValidationError(
+            "Telegram-юзернейм: 3–32 символа, латинские буквы, цифры и подчёркивание, начинается с буквы."
+        )
+    return f"https://t.me/{username}"
 
 
 def validate_category_name(value: str) -> str:

@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
-from urllib.parse import parse_qs, urlparse
 
 from fastapi.testclient import TestClient
 
-from tests.conftest import extract_csrf, get_csrf, login
+from tests.conftest import extract_csrf, get_csrf, login, login_user, register_user
 
 TODAY = date.today().isoformat()
 TOMORROW = (date.today() + timedelta(days=1)).isoformat()
@@ -15,12 +14,16 @@ def csrf(client: TestClient, path: str = "/people") -> str:
     return get_csrf(client, path)
 
 
-def test_login_required(client: TestClient):
-    response = client.get("/people", follow_redirects=False)
-    assert response.status_code == 303
-    assert response.headers["location"] == "/login"
+def test_public_landing_login_required_and_favicon(client: TestClient, admin):
+    response = client.get("/")
+    assert response.status_code == 200
+    assert "Я участник" in response.text
+    assert "Регистрация" in response.text
+    assert "Вход для администраторов" in response.text
+    assert "favicon.svg" in response.text
+    assert "/favicon.ico" in response.text
 
-    response = client.get("/", follow_redirects=False)
+    response = client.get("/people", follow_redirects=False)
     assert response.status_code == 303
     assert response.headers["location"] == "/login"
 
@@ -28,6 +31,17 @@ def test_login_required(client: TestClient):
     assert login_page.status_code == 200
     assert "Вход для администраторов" in login_page.text
     assert "Журнал вклада" in login_page.text
+
+    # Браузер больше не получает 404 на значок сайта.
+    favicon = client.get("/favicon.ico")
+    assert favicon.status_code == 200
+    assert favicon.headers["content-type"] == "image/x-icon"
+    assert favicon.content.startswith(b"\x00\x00\x01\x00")
+
+    svg = client.get("/static/favicon.svg")
+    assert svg.status_code == 200
+    assert svg.headers["content-type"].startswith("image/svg+xml")
+    assert "<svg" in svg.text
 
 
 def test_login_rejects_wrong_credentials_and_missing_csrf(client: TestClient, admin):
@@ -40,7 +54,7 @@ def test_login_rejects_wrong_credentials_and_missing_csrf(client: TestClient, ad
     )
     assert response.status_code == 400
     assert "Неверный логин или пароль" in response.text
-    assert "value=\"admin\"" in response.text
+    assert 'value="admin"' in response.text
 
     response = client.post(
         "/login",
@@ -60,6 +74,11 @@ def test_login_and_logout(logged_client: TestClient, db):
     assert page.status_code == 200
     assert "Вы вошли как admin" in page.text
     assert "Пока нет ни одного человека" in page.text
+    assert "Пользователи" in page.text
+
+    response = client.get("/", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/people"
 
     token = extract_csrf(page.text)
     response = client.post("/logout", data={"csrf_token": token}, follow_redirects=False)
@@ -94,8 +113,9 @@ def test_full_person_entries_history_search_and_security_headers(logged_client: 
     assert "Сокол" in page.text
     assert "t.me/sokol" in page.text
     assert "Записей пока нет" in page.text
-    assert "Бот не привязан" in page.text
-    assert "Привязать Telegram" in page.text
+    assert "Аккаунт ещё не привязан" in page.text
+    assert "Бот не привязан" not in page.text
+    assert "Привязать Telegram" not in page.text
 
     # CSP и защитные заголовки.
     csp = page.headers["content-security-policy"]
@@ -383,101 +403,365 @@ def test_categories_page(logged_client: TestClient, db):
     assert db.get_category(used["id"]) is not None
 
 
-def test_invite_binding_and_unbinding(logged_client: TestClient, db):
-    client = logged_client
-    token = csrf(client, "/people/new")
-    client.post(
-        "/people/new",
-        data={"nickname": "Сокол", "telegram_url": "", "csrf_token": token},
-        follow_redirects=False,
-    )
-    page = client.get("/people/1")
+def test_registration_validation_errors(client: TestClient, db, admin):
+    page = client.get("/account/register")
+    assert page.status_code == 200
+    assert "Регистрация участника" in page.text
     token = extract_csrf(page.text)
+
     response = client.post(
-        "/people/1/invite",
-        data={"csrf_token": token},
-        follow_redirects=False,
+        "/account/register",
+        data={
+            "login": "sokol",
+            "password": "password123",
+            "password_repeat": "different123",
+            "telegram_username": "@sokol_tg",
+            "csrf_token": token,
+        },
     )
-    assert response.status_code == 303
-    location = response.headers["location"]
-    parsed = urlparse(location)
-    assert parsed.path == "/people/1"
-    invite_token = parse_qs(parsed.query)["invite"][0]
+    assert response.status_code == 400
+    assert "Пароли не совпадают" in response.text
+    assert 'value="sokol"' in response.text
+    assert 'value="@sokol_tg"' in response.text
 
-    response = client.get(location)
-    assert response.status_code == 200
-    invite_url = f"https://t.me/test_bot?start=bind_{invite_token}"
-    assert invite_url in response.text
-    assert "Одноразовая ссылка готова" in response.text
-    assert "сработает один раз" in response.text
-
-    status, person = db.bind_by_invite(invite_token, 777, "sokol_tg")
-    assert status == "ok" and person["telegram_user_id"] == 777
-
-    response = client.get("/people/1")
-    assert "Бот привязан" in response.text
-    assert "@sokol_tg" in response.text
-    assert "Отвязать Telegram" in response.text
-    # Старая ссылка привязки больше не показывается.
-    assert invite_url not in response.text
-
-    token = extract_csrf(response.text)
     response = client.post(
-        "/people/1/unbind",
-        data={"csrf_token": token},
-        follow_redirects=True,
+        "/account/register",
+        data={
+            "login": "sokol",
+            "password": "password123",
+            "password_repeat": "password123",
+            "telegram_username": "",
+            "csrf_token": token,
+        },
     )
-    assert response.status_code == 200
-    assert "Telegram отвязан" in response.text
-    assert "Бот не привязан" in response.text
-    assert db.get_person(1)["telegram_user_id"] is None
+    assert response.status_code == 400
+    assert "Укажите Telegram-юзернейм" in response.text
 
-    # После отвязки можно создать новую ссылку; имя бота берётся из настроек.
-    token = extract_csrf(page.text)
-    response = client.post("/people/1/invite", data={"csrf_token": token}, follow_redirects=False)
-    new_location = response.headers["location"]
-    assert new_location.startswith("/people/1?invite=")
-    new_token = parse_qs(urlparse(new_location).query)["invite"][0]
-    response = client.get(new_location)
-    assert f"https://t.me/test_bot?start=bind_{new_token}" in response.text
-
-    # Имя бота, сохранённое запущенным ботом, важнее значения из .env.
-    db.set_setting("bot_username", "real_bot")
-    response = client.get(new_location)
-    assert f"https://t.me/real_bot?start=bind_{new_token}" in response.text
-
-
-def test_invite_without_bot_username_shows_command(tmp_path):
-    from app.config import Settings
-    from app.main import create_app
-
-    settings = Settings(
-        db_path=tmp_path / "nobot.db",
-        secret_key="test-secret-key-" * 4,
-        bot_username="",
+    response = client.post(
+        "/account/register",
+        data={
+            "login": "sokol",
+            "password": "password123",
+            "password_repeat": "password123",
+            "telegram_username": "@bad-name",
+            "csrf_token": token,
+        },
     )
-    app = create_app(settings, start_bot=False)
-    app.state.db.create_admin("admin", "password123")
-    with TestClient(app) as client:
-        login(client)
-        page = client.get("/people/new")
-        client.post(
-            "/people/new",
-            data={"nickname": "Сокол", "telegram_url": "", "csrf_token": extract_csrf(page.text)},
+    assert response.status_code == 400
+    assert "Telegram-юзернейм" in response.text
+
+    response = client.post(
+        "/account/register",
+        data={
+            "login": "sokol",
+            "password": "password123",
+            "password_repeat": "password123",
+            "telegram_username": "@sokol_tg",
+            "csrf_token": "bad-token",
+        },
+    )
+    assert response.status_code == 403
+    assert db.get_user_by_login("sokol") is None
+
+    register_user(client, "sokol", "password123", "@sokol_tg")
+
+    with TestClient(client.app) as other_client:
+        page = other_client.get("/account/register")
+        response = other_client.post(
+            "/account/register",
+            data={
+                "login": "SOKOL",
+                "password": "password123",
+                "password_repeat": "password123",
+                "telegram_username": "@other",
+                "csrf_token": extract_csrf(page.text),
+            },
+        )
+    assert response.status_code == 400
+    assert "уже существует" in response.text
+
+
+def test_registration_pending_approval_and_personal_cabinet(app, admin, db):
+    with TestClient(app) as admin_client, TestClient(app) as user_client:
+        login(admin_client)
+        register_user(user_client, "sokol", "password123", "@sokol_tg")
+
+        # Сразу после регистрации человек входит, но видит только статус заявки.
+        response = user_client.get("/my")
+        assert response.status_code == 200
+        assert "Заявка на рассмотрении" in response.text
+        assert "sokol" in response.text
+        assert "t.me/sokol_tg" in response.text
+        assert "Всего записей" not in response.text
+
+        response = user_client.get("/", follow_redirects=False)
+        assert response.status_code == 303
+        assert response.headers["location"] == "/my"
+
+        # Рядовой не попадает в админ-разделы.
+        for path in ("/people", "/people/1", "/users", "/categories", "/entries/1/edit"):
+            response = user_client.get(path, follow_redirects=False)
+            assert response.status_code == 303
+            assert response.headers["location"] == "/login"
+
+        # Администратор видит заявку и данные Telegram из неё.
+        users_page = admin_client.get("/users")
+        assert users_page.status_code == 200
+        assert "Ожидают подтверждения" in users_page.text
+        assert "sokol" in users_page.text
+        assert "t.me/sokol_tg" in users_page.text
+        assert "1 заявок" in users_page.text
+        assert db.get_user_by_login("sokol")["status"] == "pending"
+
+        token = extract_csrf(users_page.text)
+        response = admin_client.post(
+            "/users/1/approve",
+            data={"mode": "new", "csrf_token": token},
+            follow_redirects=True,
+        )
+        assert response.status_code == 200
+        assert "Аккаунт «sokol» подтверждён" in response.text
+        assert "привязан профиль «sokol»" in response.text
+        assert "Активные аккаунты" in response.text
+        assert "Новых заявок нет" in response.text
+
+        user = db.get_user_by_login("sokol")
+        assert user["status"] == "active"
+        person = db.get_person(user["person_id"])
+        assert person["nickname"] == "sokol"
+        assert person["telegram_url"] == "https://t.me/sokol_tg"
+
+        # Теперь личный кабинет показывает nickname, сводку и только свои записи.
+        response = user_client.get("/my")
+        assert response.status_code == 200
+        assert "Личный кабинет" in response.text
+        assert "Заявка на рассмотрении" not in response.text
+        assert "Записей пока нет" in response.text
+
+        categories = {c["name"]: c["id"] for c in db.list_categories()}
+        other_person = db.create_person("Барс", "@bars")
+        own_entry = db.create_entry(
+            user["person_id"], admin["id"], 1, categories["Помощь"],
+            "Своя запись", TODAY,
+        )
+        db.create_entry(
+            other_person, admin["id"], -1, categories["Нарушение"],
+            "Чужая запись", TODAY,
+        )
+
+        response = user_client.get("/my")
+        assert response.status_code == 200
+        assert "Своя запись" in response.text
+        assert "Чужая запись" not in response.text
+        assert "Всего записей" in response.text
+        assert "По категориям" in response.text
+        assert f'id="entry-{own_entry}"' in response.text
+        assert "Изменить" not in response.text
+        assert "Удалить" not in response.text
+        assert "История изменений" not in response.text
+
+        # Чужие записи и админ-действия по-прежнему закрыты.
+        for path in (f"/people/{other_person}", f"/entries/{own_entry}/edit"):
+            response = user_client.get(path, follow_redirects=False)
+            assert response.status_code == 303
+            assert response.headers["location"] == "/login"
+
+
+def test_approval_existing_person_and_telegram_conflict_warning(app, admin, db):
+    existing_id = db.create_person("Сокол", "@old_sokol")
+    empty_id = db.create_person("Барс", None)
+    with (
+        TestClient(app) as admin_client,
+        TestClient(app) as first_client,
+        TestClient(app) as second_client,
+        TestClient(app) as third_client,
+    ):
+        login(admin_client)
+        register_user(first_client, "sokol_acc", "password123", "@new_sokol")
+        register_user(second_client, "bars_acc", "password123", "@new_bars")
+
+        users_page = admin_client.get("/users")
+        assert "Сокол" in users_page.text
+        assert "Барс" in users_page.text
+        token = extract_csrf(users_page.text)
+
+        response = admin_client.post(
+            "/users/1/approve",
+            data={"mode": "existing", "person_id": str(existing_id), "csrf_token": token},
+            follow_redirects=True,
+        )
+        assert response.status_code == 200
+        assert "Telegram-ссылка в профиле не изменена" in response.text
+        assert db.get_person(existing_id)["telegram_url"] == "https://t.me/old_sokol"
+        assert db.get_user_by_login("sokol_acc")["person_id"] == existing_id
+
+        response = admin_client.post(
+            "/users/2/approve",
+            data={"mode": "existing", "person_id": str(empty_id), "csrf_token": token},
+            follow_redirects=True,
+        )
+        assert response.status_code == 200
+        assert "Telegram-ссылка из заявки сохранена в профиле" in response.text
+        assert db.get_person(empty_id)["telegram_url"] == "https://t.me/new_bars"
+        assert db.get_user_by_login("bars_acc")["person_id"] == empty_id
+
+        # Занятую страницу нельзя привязать второму аккаунту.
+        register_user(third_client, "third_acc", "password123", "@third")
+        third_id = db.get_user_by_login("third_acc")["id"]
+        response = admin_client.post(
+            f"/users/{third_id}/approve",
+            data={"mode": "existing", "person_id": str(existing_id), "csrf_token": token},
+            follow_redirects=True,
+        )
+        assert response.status_code == 200
+        assert "уже привязан аккаунт" in response.text
+        assert db.get_user(third_id)["status"] == "pending"
+
+
+def test_reject_block_unblock_delete_web(app, admin, db):
+    with TestClient(app) as admin_client, TestClient(app) as user_client:
+        login(admin_client)
+        register_user(user_client, "sokol", "password123", "@sokol_tg")
+
+        page = admin_client.get("/users")
+        token = extract_csrf(page.text)
+        response = admin_client.post(
+            "/users/1/reject",
+            data={"csrf_token": token},
+            follow_redirects=True,
+        )
+        assert response.status_code == 200
+        assert "Заявка отклонена" in response.text
+        assert db.get_user_by_login("sokol") is None
+
+        # После отклонения можно подать заявку с тем же логином.
+        with TestClient(app) as retry_client:
+            register_user(retry_client, "sokol", "password123", "@sokol_tg")
+            user_id = db.get_user_by_login("sokol")["id"]
+            page = admin_client.get("/users")
+            token = extract_csrf(page.text)
+            admin_client.post(
+                f"/users/{user_id}/approve",
+                data={"mode": "new", "csrf_token": token},
+                follow_redirects=True,
+            )
+            person_id = db.get_user(user_id)["person_id"]
+
+            # Блокировка закрывает доступ даже по уже открытой сессии.
+            admin_client.post(
+                f"/users/{user_id}/block",
+                data={"csrf_token": token},
+                follow_redirects=True,
+            )
+            assert db.get_user(user_id)["status"] == "blocked"
+            response = retry_client.get("/my", follow_redirects=False)
+            assert response.status_code == 303
+            assert response.headers["location"] == "/account/login"
+            response = retry_client.get("/account/login")
+            assert "Аккаунт заблокирован" in response.text
+
+            page = retry_client.get("/account/login")
+            response = retry_client.post(
+                "/account/login",
+                data={
+                    "login": "sokol",
+                    "password": "password123",
+                    "csrf_token": extract_csrf(page.text),
+                },
+            )
+            assert response.status_code == 403
+            assert "Аккаунт заблокирован" in response.text
+
+            # Разблокировка возвращает вход.
+            page = admin_client.get("/users")
+            token = extract_csrf(page.text)
+            response = admin_client.post(
+                f"/users/{user_id}/unblock",
+                data={"csrf_token": token},
+                follow_redirects=True,
+            )
+            assert response.status_code == 200
+            assert "Аккаунт разблокирован" in response.text
+            login_user(retry_client, "sokol", "password123")
+            assert retry_client.get("/my").status_code == 200
+
+            # Удаление аккаунта не удаляет страницу человека и записи.
+            db.create_entry(
+                person_id, admin["id"], 1,
+                next(c["id"] for c in db.list_categories() if c["name"] == "Помощь"),
+                "Запись остаётся", TODAY,
+            )
+            page = admin_client.get("/users")
+            token = extract_csrf(page.text)
+            response = admin_client.post(
+                f"/users/{user_id}/delete",
+                data={"csrf_token": token},
+                follow_redirects=True,
+            )
+            assert response.status_code == 200
+            assert "Аккаунт удалён" in response.text
+            assert db.get_user(user_id) is None
+            assert db.get_person(person_id) is not None
+            assert len(db.list_entries(person_id)) == 1
+            response = retry_client.get("/my", follow_redirects=False)
+            assert response.status_code == 303
+            assert response.headers["location"] == "/account/login"
+
+
+def test_account_login_errors_logout_and_role_separation(app, admin, db):
+    with TestClient(app) as user_client, TestClient(app) as admin_client:
+        login(admin_client)
+        register_user(user_client, "sokol", "password123", "@sokol")
+        page = user_client.get("/my")
+        token = extract_csrf(page.text)
+        response = user_client.post(
+            "/account/logout", data={"csrf_token": token}, follow_redirects=False
+        )
+        assert response.status_code == 303
+        assert response.headers["location"] == "/"
+        response = user_client.get("/my", follow_redirects=False)
+        assert response.headers["location"] == "/account/login"
+
+        page = user_client.get("/account/login")
+        token = extract_csrf(page.text)
+        response = user_client.post(
+            "/account/login",
+            data={"login": "sokol", "password": "wrong-password", "csrf_token": token},
+        )
+        assert response.status_code == 400
+        assert "Неверный логин или пароль" in response.text
+        assert 'value="sokol"' in response.text
+
+        response = user_client.post(
+            "/account/login",
+            data={"login": "sokol", "password": "password123", "csrf_token": "bad"},
+        )
+        assert response.status_code == 403
+
+        login_user(user_client, "sokol", "password123")
+        assert user_client.get("/my").status_code == 200
+
+        # Сессия участника не даёт доступа к админке, а сессия админа — к /my.
+        response = user_client.get("/users", follow_redirects=False)
+        assert response.status_code == 303
+        assert response.headers["location"] == "/login"
+        response = admin_client.get("/my", follow_redirects=False)
+        assert response.status_code == 303
+        assert response.headers["location"] == "/account/login"
+
+        # Вход под другой ролью заменяет текущую сессию.
+        page = user_client.get("/login")
+        token = extract_csrf(page.text)
+        response = user_client.post(
+            "/login",
+            data={"username": "admin", "password": "password123", "csrf_token": token},
             follow_redirects=False,
         )
-        page = client.get("/people/1")
-        response = client.post(
-            "/people/1/invite",
-            data={"csrf_token": extract_csrf(page.text)},
-            follow_redirects=False,
-        )
-        new_url = response.headers["location"]
-        token = parse_qs(urlparse(new_url).query)["invite"][0]
-        response = client.get(new_url)
-        assert "Бот ещё не запускался" in response.text
-        assert f"/start bind_{token}" in response.text
-        assert "?start=bind_" not in response.text
+        assert response.status_code == 303
+        assert response.headers["location"] == "/people"
+        response = user_client.get("/my", follow_redirects=False)
+        assert response.status_code == 303
+        assert response.headers["location"] == "/account/login"
 
 
 def test_not_found_page(logged_client: TestClient):
@@ -485,6 +769,7 @@ def test_not_found_page(logged_client: TestClient):
     response = client.get("/people/999")
     assert response.status_code == 404
     assert "Ничего не найдено" in response.text
+    assert "К списку людей" in response.text
     response = client.get("/no-such-page")
     assert response.status_code == 404
     assert "Ничего не найдено" in response.text

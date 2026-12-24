@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from .security import hash_password, new_invite_token, verify_password
+from .security import hash_password, verify_password
 from .validation import (
     ValidationError,
     normalize_telegram_url,
@@ -17,6 +17,8 @@ from .validation import (
     validate_entry_text,
     validate_nickname,
     validate_password,
+    validate_telegram_username,
+    validate_user_login,
 )
 
 DEFAULT_CATEGORIES = (
@@ -46,11 +48,23 @@ CREATE TABLE IF NOT EXISTS people (
     nickname TEXT NOT NULL UNIQUE COLLATE NOCASE,
     nickname_folded TEXT NOT NULL UNIQUE,
     telegram_url TEXT,
-    telegram_user_id INTEGER UNIQUE,
-    telegram_username TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    login TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password_hash TEXT NOT NULL,
+    telegram_url TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'active', 'blocked')),
+    person_id INTEGER UNIQUE REFERENCES people(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    approved_at TEXT,
+    approved_by INTEGER REFERENCES admins(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_users_status ON users(status);
 
 CREATE TABLE IF NOT EXISTS categories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -89,17 +103,6 @@ CREATE TABLE IF NOT EXISTS entry_revisions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_revisions_entry ON entry_revisions(entry_id);
-
-CREATE TABLE IF NOT EXISTS telegram_invites (
-    token TEXT PRIMARY KEY,
-    person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
-    created_by INTEGER NOT NULL REFERENCES admins(id),
-    created_at TEXT NOT NULL,
-    expires_at TEXT NOT NULL,
-    used_at TEXT
-);
-
-CREATE INDEX IF NOT EXISTS idx_invites_person ON telegram_invites(person_id);
 """
 
 
@@ -139,6 +142,7 @@ class Database:
         with self.connect() as conn:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(SCHEMA)
+            self._migrate_legacy_schema(conn)
             seeded = conn.execute(
                 "SELECT value FROM settings WHERE key = 'default_categories_seeded'"
             ).fetchone()
@@ -151,6 +155,55 @@ class Database:
                 conn.execute(
                     "INSERT INTO settings(key, value) VALUES ('default_categories_seeded', '1')"
                 )
+
+    @staticmethod
+    def _migrate_legacy_schema(conn: sqlite3.Connection) -> None:
+        """Убирает поля и таблицы Telegram-бота из базы прежней версии."""
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(people)")}
+        has_invites = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'telegram_invites'"
+        ).fetchone() is not None
+        legacy_columns = {"telegram_user_id", "telegram_username"} & columns
+        if not legacy_columns and not has_invites:
+            return
+
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute("PRAGMA legacy_alter_table = ON")
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DROP TABLE IF EXISTS people_migrated")
+            conn.execute(
+                """
+                CREATE TABLE people_migrated (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    nickname TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    nickname_folded TEXT NOT NULL UNIQUE,
+                    telegram_url TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO people_migrated(
+                    id, nickname, nickname_folded, telegram_url, created_at, updated_at
+                )
+                SELECT id, nickname, nickname_folded, telegram_url, created_at, updated_at
+                FROM people
+                """
+            )
+            conn.execute("DROP TABLE people")
+            conn.execute("ALTER TABLE people_migrated RENAME TO people")
+            conn.execute("DROP TABLE IF EXISTS telegram_invites")
+            conn.execute("DELETE FROM settings WHERE key = 'bot_username'")
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.execute("PRAGMA legacy_alter_table = OFF")
+            conn.execute("PRAGMA foreign_keys = ON")
 
     # ------------------------------------------------------------------ settings
 
@@ -226,6 +279,205 @@ class Database:
             if cur.rowcount == 0:
                 raise ValidationError("Администратор не найден.")
 
+    # ---------------------------------------------------------------------- users
+
+    def create_user(self, login: str, password: str, telegram_username: str) -> int:
+        login = validate_user_login(login)
+        password = validate_password(password)
+        telegram_url = validate_telegram_username(telegram_username)
+        now = utc_now_iso()
+        try:
+            with self.connect() as conn:
+                cur = conn.execute(
+                    """
+                    INSERT INTO users(login, password_hash, telegram_url, status, created_at)
+                    VALUES (?, ?, ?, 'pending', ?)
+                    """,
+                    (login, hash_password(password), telegram_url, now),
+                )
+                return int(cur.lastrowid)
+        except sqlite3.IntegrityError as exc:
+            raise ValidationError("Пользователь с таким логином уже существует.") from exc
+
+    def get_user(self, user_id: int) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        return dict(row) if row else None
+
+    def get_user_by_login(self, login: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE login = ?", ((login or "").strip(),)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def authenticate_user(self, login: str, password: str) -> dict[str, Any] | None:
+        user = self.get_user_by_login(login)
+        if user is None or not verify_password(password or "", user["password_hash"]):
+            return None
+        return user
+
+    def get_user_by_person_id(self, person_id: int) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE person_id = ?", (person_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_users(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    u.id, u.login, u.telegram_url, u.status, u.person_id,
+                    u.created_at, u.approved_at, u.approved_by,
+                    p.nickname AS person_nickname
+                FROM users u
+                LEFT JOIN people p ON p.id = u.person_id
+                ORDER BY
+                    CASE u.status WHEN 'pending' THEN 0 WHEN 'active' THEN 1 ELSE 2 END,
+                    u.login COLLATE NOCASE
+                """
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def count_pending_users(self) -> int:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM users WHERE status = 'pending'"
+            ).fetchone()
+        return int(row["n"])
+
+    def approve_user(
+        self,
+        user_id: int,
+        admin_id: int,
+        *,
+        mode: str,
+        person_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Подтверждает заявку: создаёт нового человека или привязывает существующего."""
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            user = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            if user is None:
+                raise ValidationError("Заявка не найдена.")
+            if user["status"] != "pending":
+                raise ValidationError("Заявка уже обработана.")
+
+            now = utc_now_iso()
+            telegram_action = "unchanged"
+            if mode == "new":
+                nickname = validate_nickname(user["login"])
+                try:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO people(
+                            nickname, nickname_folded, telegram_url, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?)
+                        """,
+                        (nickname, nickname.casefold(), user["telegram_url"], now, now),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    raise ValidationError(
+                        f"Человек с ником «{user['login']}» уже существует. "
+                        "Привяжите заявку к существующему человеку."
+                    ) from exc
+                selected_person_id = int(cur.lastrowid)
+                telegram_action = "created"
+            elif mode == "existing":
+                try:
+                    selected_person_id = int(person_id)  # type: ignore[arg-type]
+                except (TypeError, ValueError) as exc:
+                    raise ValidationError("Выберите существующего человека.") from exc
+                person = conn.execute(
+                    "SELECT * FROM people WHERE id = ?", (selected_person_id,)
+                ).fetchone()
+                if person is None:
+                    raise ValidationError("Выбранный человек не найден.")
+                linked = conn.execute(
+                    "SELECT login FROM users WHERE person_id = ? AND id != ?",
+                    (selected_person_id, user_id),
+                ).fetchone()
+                if linked is not None:
+                    raise ValidationError(
+                        f"К человеку «{person['nickname']}» уже привязан аккаунт «{linked['login']}»."
+                    )
+                if not person["telegram_url"]:
+                    conn.execute(
+                        "UPDATE people SET telegram_url = ?, updated_at = ? WHERE id = ?",
+                        (user["telegram_url"], now, selected_person_id),
+                    )
+                    telegram_action = "filled"
+                elif person["telegram_url"] == user["telegram_url"]:
+                    telegram_action = "same"
+                else:
+                    telegram_action = "kept"
+            else:
+                raise ValidationError("Выберите способ подтверждения.")
+
+            conn.execute(
+                """
+                UPDATE users
+                SET status = 'active', person_id = ?, approved_at = ?, approved_by = ?
+                WHERE id = ?
+                """,
+                (selected_person_id, now, admin_id, user_id),
+            )
+            updated_user = conn.execute(
+                "SELECT * FROM users WHERE id = ?", (user_id,)
+            ).fetchone()
+            person = conn.execute(
+                "SELECT * FROM people WHERE id = ?", (selected_person_id,)
+            ).fetchone()
+            return {
+                "user": dict(updated_user),
+                "person": dict(person),
+                "telegram_action": telegram_action,
+            }
+
+    def reject_user(self, user_id: int) -> None:
+        with self.connect() as conn:
+            user = conn.execute(
+                "SELECT id, status FROM users WHERE id = ?", (user_id,)
+            ).fetchone()
+            if user is None:
+                raise ValidationError("Заявка не найдена.")
+            if user["status"] != "pending":
+                raise ValidationError("Отклонить можно только заявку, ожидающую подтверждения.")
+            conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+
+    def block_user(self, user_id: int) -> None:
+        with self.connect() as conn:
+            user = conn.execute(
+                "SELECT id, status FROM users WHERE id = ?", (user_id,)
+            ).fetchone()
+            if user is None:
+                raise ValidationError("Пользователь не найден.")
+            if user["status"] != "active":
+                raise ValidationError("Заблокировать можно только активный аккаунт.")
+            conn.execute("UPDATE users SET status = 'blocked' WHERE id = ?", (user_id,))
+
+    def unblock_user(self, user_id: int) -> None:
+        with self.connect() as conn:
+            user = conn.execute(
+                "SELECT id, status, person_id FROM users WHERE id = ?", (user_id,)
+            ).fetchone()
+            if user is None:
+                raise ValidationError("Пользователь не найден.")
+            if user["status"] != "blocked":
+                raise ValidationError("Разблокировать можно только заблокированный аккаунт.")
+            new_status = "active" if user["person_id"] is not None else "pending"
+            conn.execute(
+                "UPDATE users SET status = ? WHERE id = ?", (new_status, user_id)
+            )
+
+    def delete_user(self, user_id: int) -> None:
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+            if cur.rowcount == 0:
+                raise ValidationError("Пользователь не найден.")
+
     # --------------------------------------------------------------------- people
 
     def list_people(self, query: str = "") -> list[dict[str, Any]]:
@@ -236,7 +488,9 @@ class Database:
                     p.*,
                     COUNT(e.id) AS entries_count,
                     COALESCE(SUM(CASE WHEN e.sign = 1 THEN 1 ELSE 0 END), 0) AS plus_count,
-                    COALESCE(SUM(CASE WHEN e.sign = -1 THEN 1 ELSE 0 END), 0) AS minus_count
+                    COALESCE(SUM(CASE WHEN e.sign = -1 THEN 1 ELSE 0 END), 0) AS minus_count,
+                    (SELECT u.login FROM users u WHERE u.person_id = p.id LIMIT 1) AS account_login,
+                    (SELECT u.status FROM users u WHERE u.person_id = p.id LIMIT 1) AS account_status
                 FROM people p
                 LEFT JOIN entries e
                     ON e.person_id = p.id AND e.deleted_at IS NULL
@@ -253,14 +507,6 @@ class Database:
     def get_person(self, person_id: int) -> dict[str, Any] | None:
         with self.connect() as conn:
             row = conn.execute("SELECT * FROM people WHERE id = ?", (person_id,)).fetchone()
-        return dict(row) if row else None
-
-    def get_person_by_telegram_id(self, telegram_user_id: int) -> dict[str, Any] | None:
-        with self.connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM people WHERE telegram_user_id = ?",
-                (telegram_user_id,),
-            ).fetchone()
         return dict(row) if row else None
 
     def create_person(self, nickname: str, telegram_url: str | None) -> int:
@@ -298,25 +544,13 @@ class Database:
         except sqlite3.IntegrityError as exc:
             raise ValidationError("Человек с таким ником уже существует.") from exc
 
-    def unbind_telegram(self, person_id: int) -> bool:
-        with self.connect() as conn:
-            cur = conn.execute(
-                """
-                UPDATE people
-                SET telegram_user_id = NULL, telegram_username = NULL, updated_at = ?
-                WHERE id = ?
-                """,
-                (utc_now_iso(), person_id),
-            )
-        return cur.rowcount > 0
-
     def get_overall_stats(self) -> dict[str, int]:
         with self.connect() as conn:
             row = conn.execute(
                 """
                 SELECT
                     (SELECT COUNT(*) FROM people) AS people_count,
-                    (SELECT COUNT(*) FROM people WHERE telegram_user_id IS NOT NULL) AS bound_count,
+                    (SELECT COUNT(*) FROM users WHERE status = 'active' AND person_id IS NOT NULL) AS linked_count,
                     (SELECT COUNT(*) FROM entries WHERE deleted_at IS NULL) AS entries_count,
                     (SELECT COUNT(*) FROM entries WHERE deleted_at IS NULL AND sign = 1) AS plus_count,
                     (SELECT COUNT(*) FROM entries WHERE deleted_at IS NULL AND sign = -1) AS minus_count
@@ -600,113 +834,6 @@ class Database:
             "minus_count": minus,
             "by_category": by_category,
         }
-
-    # --------------------------------------------------------------------- invites
-
-    def create_invite(self, person_id: int, created_by: int, ttl_hours: int = 24) -> str:
-        with self.connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            person = conn.execute(
-                "SELECT id, telegram_user_id FROM people WHERE id = ?", (person_id,)
-            ).fetchone()
-            if person is None:
-                raise ValidationError("Человек не найден.")
-            if person["telegram_user_id"] is not None:
-                raise ValidationError(
-                    "Telegram уже привязан. Сначала отвяжите текущий аккаунт."
-                )
-            now = utc_now()
-            token = new_invite_token()
-            conn.execute(
-                "DELETE FROM telegram_invites WHERE person_id = ? AND used_at IS NULL",
-                (person_id,),
-            )
-            conn.execute(
-                """
-                INSERT INTO telegram_invites(
-                    token, person_id, created_by, created_at, expires_at
-                ) VALUES (?, ?, ?, ?, ?)
-                """,
-                (
-                    token,
-                    person_id,
-                    created_by,
-                    to_iso(now),
-                    to_iso(now + timedelta(hours=max(1, ttl_hours))),
-                ),
-            )
-            return token
-
-    def get_invite(self, token: str) -> dict[str, Any] | None:
-        with self.connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM telegram_invites WHERE token = ?", ((token or "").strip(),)
-            ).fetchone()
-        return dict(row) if row else None
-
-    def bind_by_invite(
-        self,
-        token: str,
-        telegram_user_id: int,
-        telegram_username: str | None = None,
-        *,
-        now: datetime | None = None,
-    ) -> tuple[str, dict[str, Any] | None]:
-        """Привязывает Telegram по одноразовому токену.
-
-        Статусы: ok, invalid, used, expired, already_bound, tg_already_bound.
-        """
-        now = now or utc_now()
-        with self.connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            invite = conn.execute(
-                "SELECT * FROM telegram_invites WHERE token = ?",
-                ((token or "").strip(),),
-            ).fetchone()
-            if invite is None:
-                return "invalid", None
-            if invite["used_at"] is not None:
-                return "used", None
-            try:
-                expires_at = datetime.fromisoformat(invite["expires_at"])
-            except ValueError:
-                return "invalid", None
-            if expires_at <= now:
-                return "expired", None
-
-            person = conn.execute(
-                "SELECT * FROM people WHERE id = ?", (invite["person_id"],)
-            ).fetchone()
-            if person is None:
-                return "invalid", None
-            if person["telegram_user_id"] is not None:
-                return "already_bound", None
-
-            other = conn.execute(
-                "SELECT id FROM people WHERE telegram_user_id = ?",
-                (telegram_user_id,),
-            ).fetchone()
-            if other is not None:
-                return "tg_already_bound", None
-
-            now_iso = to_iso(now)
-            username = (telegram_username or "").strip().lstrip("@") or None
-            conn.execute(
-                """
-                UPDATE people
-                SET telegram_user_id = ?, telegram_username = ?, updated_at = ?
-                WHERE id = ?
-                """,
-                (telegram_user_id, username, now_iso, person["id"]),
-            )
-            conn.execute(
-                "UPDATE telegram_invites SET used_at = ? WHERE token = ?",
-                (now_iso, invite["token"]),
-            )
-            updated = conn.execute(
-                "SELECT * FROM people WHERE id = ?", (person["id"],)
-            ).fetchone()
-            return "ok", dict(updated) if updated else None
 
     # ---------------------------------------------------------------------- backup
 

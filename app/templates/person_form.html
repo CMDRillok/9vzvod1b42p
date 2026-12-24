@@ -20,12 +20,12 @@
     <label class="field">
       <span>Ник</span>
       <input class="input" type="text" name="nickname" value="{{ nickname }}" maxlength="64" required autofocus placeholder="Например, Сокол">
-      <small>Ник должен быть уникальным. Его увидят администраторы и сам человек в боте.</small>
+      <small>Ник должен быть уникальным. Его увидят администраторы и сам участник в личном кабинете.</small>
     </label>
     <label class="field">
       <span>Ссылка на Telegram <em>необязательно</em></span>
       <input class="input" type="text" name="telegram_url" value="{{ telegram_url }}" maxlength="255" placeholder="https://t.me/username или @username">
-      <small>Это контакт для админов. Для доступа к боту нужна отдельная одноразовая ссылка привязки — она создаётся на странице человека.</small>
+      <small>Это контакт для админов и участника. Для входа на сайт используется отдельный логин и пароль.</small>
     </label>
     <div class="form-actions">
       <button class="btn btn--primary" type="submit">{{ submit_label }}</button>

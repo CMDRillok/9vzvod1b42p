@@ -14,12 +14,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 class Settings:
     db_path: Path
     secret_key: str
-    bot_token: str = ""
-    bot_username: str = ""
     host: str = "127.0.0.1"
     port: int = 8000
     session_https_only: bool = False
-    invite_ttl_hours: int = 24
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -69,16 +66,10 @@ def load_settings(env_file: str | Path | None = None) -> Settings:
     if not db_path.is_absolute():
         db_path = BASE_DIR / db_path
 
-    bot_username = os.getenv("BOT_USERNAME", "").strip().lstrip("@")
-    ttl_hours = max(1, _env_int("INVITE_TTL_HOURS", 24))
-
     return Settings(
         db_path=db_path,
         secret_key=_get_or_create_secret(data_dir),
-        bot_token=os.getenv("BOT_TOKEN", "").strip(),
-        bot_username=bot_username,
         host=os.getenv("HOST", "127.0.0.1").strip() or "127.0.0.1",
         port=_env_int("PORT", 8000),
         session_https_only=_env_bool("SESSION_HTTPS_ONLY", False),
-        invite_ttl_hours=ttl_hours,
     )

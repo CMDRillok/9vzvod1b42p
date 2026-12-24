@@ -5,7 +5,7 @@
   <div>
     <p class="eyebrow">Состав</p>
     <h1>Люди</h1>
-    <p class="muted">У каждого человека своя страница с записями и сводкой. В Telegram-боте он видит только свои данные.</p>
+    <p class="muted">У каждого человека своя страница с записями и сводкой. В личном кабинете участник видит только свои данные.</p>
   </div>
   <a class="btn btn--primary" href="/people/new">+ Добавить человека</a>
 </div>
@@ -16,8 +16,8 @@
     <strong class="stat__value">{{ stats.people_count }}</strong>
   </div>
   <div class="stat">
-    <span class="stat__label">Привязаны к боту</span>
-    <strong class="stat__value">{{ stats.bound_count }}</strong>
+    <span class="stat__label">С аккаунтом</span>
+    <strong class="stat__value">{{ stats.linked_count }}</strong>
   </div>
   <div class="stat stat--plus">
     <span class="stat__label">Заслуги</span>
@@ -49,7 +49,7 @@
         <tr>
           <th>Человек</th>
           <th>Telegram</th>
-          <th>Доступ к боту</th>
+          <th>Аккаунт</th>
           <th class="num">Заслуги</th>
           <th class="num">Замечания</th>
           <th><span class="sr-only">Действия</span></th>
@@ -72,9 +72,9 @@
             {% endif %}
           </td>
           <td>
-            {% if person.telegram_user_id %}
-              <span class="badge badge--ok">Привязан</span>
-              {% if person.telegram_username %}<span class="muted">@{{ person.telegram_username }}</span>{% endif %}
+            {% if person.account_login %}
+              <span class="badge badge--ok">{{ person.account_login }}</span>
+              {% if person.account_status == 'blocked' %}<span class="badge badge--muted">заблокирован</span>{% endif %}
             {% else %}
               <span class="badge badge--muted">Не привязан</span>
             {% endif %}

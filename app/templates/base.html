@@ -4,11 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Журнал вклада{% endblock %}</title>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', path='favicon.svg') }}">
+  <link rel="alternate icon" href="/favicon.ico">
   <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}">
   <script src="{{ url_for('static', path='app.js') }}" defer></script>
 </head>
-<body class="{% if not admin %}auth-body{% endif %}">
-{% if admin %}
+{% set is_auth = auth_page or (not admin and not user) %}
+<body class="{% if is_auth %}auth-body{% endif %}">
+{% if not is_auth and admin %}
 <header class="topbar">
   <div class="topbar__inner">
     <a class="brand" href="/people" aria-label="На главную">
@@ -21,6 +24,10 @@
     <nav class="nav" aria-label="Основная навигация">
       <a href="/people" class="nav__link {% if current_path.startswith('/people') or current_path.startswith('/entries') %}is-active{% endif %}">Люди</a>
       <a href="/categories" class="nav__link {% if current_path.startswith('/categories') %}is-active{% endif %}">Категории</a>
+      <a href="/users" class="nav__link {% if current_path.startswith('/users') %}is-active{% endif %}">
+        Пользователи
+        {% if pending_users_count %}<span class="nav__badge" title="Заявок ожидают подтверждения">{{ pending_users_count }}</span>{% endif %}
+      </a>
     </nav>
     <div class="userbox">
       <span class="userbox__name" title="Администратор">{{ admin.username }}</span>
@@ -31,8 +38,30 @@
     </div>
   </div>
 </header>
+{% elif not is_auth and user %}
+<header class="topbar">
+  <div class="topbar__inner">
+    <a class="brand" href="/my" aria-label="Мои записи">
+      <span class="brand__mark">9×42</span>
+      <span class="brand__text">
+        <strong>Журнал вклада</strong>
+        <small>9 взвод · 1 батальон</small>
+      </span>
+    </a>
+    <nav class="nav" aria-label="Основная навигация">
+      <a href="/my" class="nav__link {% if current_path.startswith('/my') %}is-active{% endif %}">Мои записи</a>
+    </nav>
+    <div class="userbox">
+      <span class="userbox__name" title="Участник">{{ user.login }}</span>
+      <form method="post" action="/account/logout">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn btn--ghost btn--small">Выйти</button>
+      </form>
+    </div>
+  </div>
+</header>
 {% endif %}
-<main class="{% if admin %}container{% else %}auth-shell{% endif %}">
+<main class="{% if is_auth %}auth-shell{% else %}container{% endif %}">
   {% if flashes %}
   <div class="flashes" aria-live="polite">
     {% for flash in flashes %}
@@ -42,6 +71,6 @@
   {% endif %}
   {% block content %}{% endblock %}
 </main>
-{% if admin %}<footer class="footer">Локальный журнал · данные хранятся на этом компьютере</footer>{% endif %}
+{% if not is_auth %}<footer class="footer">Локальный журнал · данные хранятся на этом компьютере</footer>{% endif %}
 </body>
 </html>

@@ -19,14 +19,10 @@ def main() -> None:
 
     print()
     print("Журнал вклада — 9 взвод, 1 батальон")
-    print(f"Админ-панель: http://{settings.host}:{settings.port}")
+    print(f"Сайт: http://{settings.host}:{settings.port}")
     if admin_count == 0:
         print("Администраторы ещё не созданы. Выполните в соседнем терминале:")
         print("  .venv/bin/python -m app.cli init")
-    if settings.bot_token:
-        print("Telegram-бот: запускается вместе с панелью")
-    else:
-        print("Telegram-бот: BOT_TOKEN не задан, работает только админ-панель")
     print("Остановить: Ctrl+C")
     print(flush=True)
 

@@ -234,6 +234,22 @@ code {
   background: var(--accent);
 }
 
+.nav__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 19px;
+  height: 19px;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #1d2a25;
+  font-size: 0.7rem;
+  font-weight: 800;
+  line-height: 1;
+}
+
 .userbox {
   margin-left: auto;
   display: flex;
@@ -689,6 +705,12 @@ summary:focus-visible {
   background: #f1eee7;
   border-color: var(--line);
   color: #5f6670;
+}
+
+.badge--warning {
+  background: var(--warning-bg);
+  border-color: #ecd39d;
+  color: #76500f;
 }
 
 .badge--plus {
@@ -1318,10 +1340,17 @@ textarea.input {
 .auth-shell {
   flex: 1;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 16px;
   width: 100%;
   padding: 32px 16px;
+}
+
+.auth-shell .flashes {
+  width: min(560px, 100%);
+  margin-bottom: 0;
 }
 
 .auth-card {
@@ -1364,6 +1393,174 @@ textarea.input {
 
 .auth-card .alert {
   margin-bottom: 16px;
+}
+
+.auth-card--wide {
+  width: min(560px, 100%);
+}
+
+.auth-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line-soft);
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+/* --------------------------------------------------------------------- landing */
+
+.landing {
+  width: min(760px, 100%);
+}
+
+.landing__head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 22px;
+}
+
+.landing__head h1 {
+  margin-bottom: 6px;
+}
+
+.landing__head .eyebrow {
+  margin-bottom: 3px;
+}
+
+.landing__head .muted {
+  margin-bottom: 0;
+}
+
+.landing__cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.landing-card {
+  display: flex;
+  flex-direction: column;
+  padding: 24px;
+  background: var(--surface);
+  border: 1px solid var(--line-soft);
+  border-radius: 20px;
+  box-shadow: 0 2px 4px rgba(28, 36, 48, 0.04), 0 24px 60px rgba(28, 36, 48, 0.13);
+}
+
+.landing-card h2 {
+  margin-bottom: 8px;
+  font-size: 1.2rem;
+}
+
+.landing-card p {
+  flex: 1;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+/* -------------------------------------------------------------- user cabinet */
+
+.pending-card {
+  width: min(680px, 100%);
+  margin: 0;
+}
+
+.info-list {
+  display: grid;
+  gap: 10px;
+  margin: 18px 0;
+}
+
+.info-list > div {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr);
+  gap: 12px;
+  padding: 11px 13px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+}
+
+.info-list dt {
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 650;
+}
+
+.info-list dd {
+  margin: 0;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+/* ----------------------------------------------------------- user management */
+
+.users-section {
+  margin-bottom: 28px;
+}
+
+.users-section .section-head {
+  margin-bottom: 12px;
+}
+
+.pending-application {
+  padding: 20px;
+}
+
+.pending-application__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.pending-application__head h3 {
+  margin: 0 0 4px;
+  font-size: 1.12rem;
+}
+
+.pending-application__head form {
+  margin: 0;
+  flex-shrink: 0;
+}
+
+.approval-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.approval-form {
+  gap: 10px;
+  padding: 15px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--surface-soft);
+}
+
+.approval-form h4 {
+  margin: 0;
+  font-size: 0.92rem;
+}
+
+.approval-form .hint {
+  margin: 0;
+}
+
+.table .actions {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.table .actions form {
+  display: inline-block;
+  margin-left: 6px;
 }
 
 /* ---------------------------------------------------------------------- error */
@@ -1444,6 +1641,11 @@ textarea.input {
   .person-aside {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .landing__cards,
+  .approval-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 640px) {
@@ -1511,6 +1713,15 @@ textarea.input {
 
   .auth-card {
     padding: 24px 20px;
+  }
+
+  .pending-application__head {
+    flex-direction: column;
+  }
+
+  .info-list > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
   }
 }
 

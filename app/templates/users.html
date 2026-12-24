@@ -1,0 +1,185 @@
+{% extends "base.html" %}
+{% block title %}Пользователи — Журнал вклада{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <p class="eyebrow">Доступ</p>
+    <h1>Пользователи</h1>
+    <p class="muted">Заявки на регистрацию и аккаунты участников. После подтверждения участник видит только свои записи и сводку.</p>
+  </div>
+</div>
+
+<section class="users-section" aria-label="Заявки на подтверждение">
+  <div class="section-head">
+    <h2>Ожидают подтверждения</h2>
+    <span class="muted">{{ pending_users|length }} заявок</span>
+  </div>
+  {% if pending_users %}
+    {% for u in pending_users %}
+    <article class="card pending-application">
+      <div class="pending-application__head">
+        <div>
+          <h3>{{ u.login }}</h3>
+          <div class="profile-meta">
+            <a href="{{ u.telegram_url }}" target="_blank" rel="noopener noreferrer">{{ u.telegram_url|replace('https://', '') }}</a>
+            <span class="dot">·</span>
+            <span>заявка от {{ u.created_at|datetime_ru }}</span>
+          </div>
+        </div>
+        <form method="post" action="/users/{{ u.id }}/reject" data-confirm="Отклонить заявку «{{ u.login }}»? Она будет удалена.">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="btn btn--ghost btn--danger btn--small">Отклонить</button>
+        </form>
+      </div>
+
+      <div class="approval-grid">
+        <form method="post" action="/users/{{ u.id }}/approve" class="approval-form stack" data-confirm="Создать нового человека «{{ u.login }}» и подтвердить аккаунт?">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="mode" value="new">
+          <h4>Новый человек</h4>
+          <p class="hint">Создать страницу с ником <strong>{{ u.login }}</strong> и Telegram-ссылкой из заявки.</p>
+          <div>
+            <button type="submit" class="btn btn--primary btn--small">Создать и подтвердить</button>
+          </div>
+        </form>
+
+        <form method="post" action="/users/{{ u.id }}/approve" class="approval-form stack">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="mode" value="existing">
+          <h4>Существующий человек</h4>
+          {% if available_people %}
+          <label class="field">
+            <span>Выберите страницу участника</span>
+            <select class="input" name="person_id" required>
+              <option value="">— выберите —</option>
+              {% for person in available_people %}
+              <option value="{{ person.id }}">{{ person.nickname }}</option>
+              {% endfor %}
+            </select>
+            <small>Telegram-ссылка из заявки заполнит пустое поле; уже указанная другая ссылка не перезапишется.</small>
+          </label>
+          <div>
+            <button type="submit" class="btn btn--ghost btn--small">Привязать и подтвердить</button>
+          </div>
+          {% else %}
+          <p class="hint">Свободных страниц людей нет — создайте нового человека или освободите существующего, удалив его аккаунт.</p>
+          {% endif %}
+        </form>
+      </div>
+    </article>
+    {% endfor %}
+  {% else %}
+    <div class="empty empty--feed">
+      <strong>Новых заявок нет</strong>
+      <p>Когда участник зарегистрируется, заявка появится здесь.</p>
+    </div>
+  {% endif %}
+</section>
+
+<section class="users-section" aria-label="Активные аккаунты">
+  <div class="section-head">
+    <h2>Активные аккаунты</h2>
+    <span class="muted">{{ active_users|length }} всего</span>
+  </div>
+  {% if active_users %}
+  <div class="card card--table">
+    <div class="table-wrap">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>Логин</th>
+            <th>Человек</th>
+            <th>Telegram из заявки</th>
+            <th>Подтверждён</th>
+            <th><span class="sr-only">Действия</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for u in active_users %}
+          <tr>
+            <td><strong>{{ u.login }}</strong></td>
+            <td>
+              {% if u.person_id %}
+                <a class="person-link" href="/people/{{ u.person_id }}">{{ u.person_nickname or 'Без ника' }}</a>
+              {% else %}
+                <span class="muted">не привязан</span>
+              {% endif %}
+            </td>
+            <td>
+              <a class="tg-link" href="{{ u.telegram_url }}" target="_blank" rel="noopener noreferrer">{{ u.telegram_url|replace('https://', '') }}</a>
+            </td>
+            <td class="muted">{{ u.approved_at|datetime_ru }}</td>
+            <td class="actions">
+              <form method="post" action="/users/{{ u.id }}/block" data-confirm="Заблокировать аккаунт «{{ u.login }}»? Участник потеряет доступ к личному кабинету.">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="btn btn--ghost btn--small">Заблокировать</button>
+              </form>
+              <form method="post" action="/users/{{ u.id }}/delete" data-confirm="Удалить аккаунт «{{ u.login }}»? Страница человека и его записи сохранятся.">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="btn btn--ghost btn--danger btn--small">Удалить</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% else %}
+    <div class="empty empty--feed">
+      <strong>Активных аккаунтов пока нет</strong>
+      <p>Подтвердите заявку, чтобы участник получил доступ к своим записям.</p>
+    </div>
+  {% endif %}
+</section>
+
+{% if blocked_users %}
+<section class="users-section" aria-label="Заблокированные аккаунты">
+  <div class="section-head">
+    <h2>Заблокированные</h2>
+    <span class="muted">{{ blocked_users|length }} всего</span>
+  </div>
+  <div class="card card--table">
+    <div class="table-wrap">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>Логин</th>
+            <th>Человек</th>
+            <th>Telegram из заявки</th>
+            <th><span class="sr-only">Действия</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for u in blocked_users %}
+          <tr>
+            <td><strong>{{ u.login }}</strong></td>
+            <td>
+              {% if u.person_id %}
+                <a class="person-link" href="/people/{{ u.person_id }}">{{ u.person_nickname or 'Без ника' }}</a>
+              {% else %}
+                <span class="muted">не привязан</span>
+              {% endif %}
+            </td>
+            <td>
+              <a class="tg-link" href="{{ u.telegram_url }}" target="_blank" rel="noopener noreferrer">{{ u.telegram_url|replace('https://', '') }}</a>
+            </td>
+            <td class="actions">
+              <form method="post" action="/users/{{ u.id }}/unblock">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="btn btn--ghost btn--small">Разблокировать</button>
+              </form>
+              <form method="post" action="/users/{{ u.id }}/delete" data-confirm="Удалить аккаунт «{{ u.login }}»? Страница человека и его записи сохранятся.">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="btn btn--ghost btn--danger btn--small">Удалить</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

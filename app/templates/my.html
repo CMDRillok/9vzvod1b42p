@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block title %}Мои записи — Журнал вклада{% endblock %}
+{% block content %}
+<div class="profile-head">
+  <div class="profile-head__main">
+    <div class="profile-title">
+      <span class="avatar avatar--large">{{ person.nickname[:1]|upper }}</span>
+      <div>
+        <p class="eyebrow">Личный кабинет</p>
+        <h1>{{ person.nickname }}</h1>
+        <div class="profile-meta">
+          {% if person.telegram_url %}
+            <a href="{{ person.telegram_url }}" target="_blank" rel="noopener noreferrer">{{ person.telegram_url|replace('https://', '') }}</a>
+          {% else %}
+            <span class="muted">Ссылка на Telegram не указана</span>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<section class="stats-row" aria-label="Моя сводка">
+  <div class="stat">
+    <span class="stat__label">Всего записей</span>
+    <strong class="stat__value">{{ summary.total }}</strong>
+  </div>
+  <div class="stat stat--plus">
+    <span class="stat__label">Заслуги</span>
+    <strong class="stat__value">+{{ summary.plus_count }}</strong>
+  </div>
+  <div class="stat stat--minus">
+    <span class="stat__label">Замечания</span>
+    <strong class="stat__value">−{{ summary.minus_count }}</strong>
+  </div>
+</section>
+
+<section class="card summary-cats" aria-label="Сводка по категориям">
+  <h2>По категориям</h2>
+  {% if summary.by_category %}
+  <div class="cat-stats">
+    {% for row in summary.by_category %}
+    <div class="cat-stat">
+      <span class="cat-stat__name">{{ row.category_name }}</span>
+      <span class="cat-stat__counts">
+        {% if row.plus_count %}<span class="count count--plus">+{{ row.plus_count }}</span>{% endif %}
+        {% if row.minus_count %}<span class="count count--minus">−{{ row.minus_count }}</span>{% endif %}
+      </span>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="muted">Записей пока нет — сводка появится после первой записи.</p>
+  {% endif %}
+</section>
+
+<section class="feed" aria-label="Мои записи">
+  <div class="section-head">
+    <h2>Мои записи</h2>
+    <span class="muted">{{ entries|length }} всего</span>
+  </div>
+  {% if entries %}
+    {% for entry in entries %}
+    <article class="entry entry--{{ 'plus' if entry.sign == 1 else 'minus' }}" id="entry-{{ entry.id }}">
+      <header class="entry__head">
+        <div class="entry__badges">
+          {% if entry.sign == 1 %}
+            <span class="badge badge--plus">✅ Заслуга</span>
+          {% else %}
+            <span class="badge badge--minus">⚠️ Замечание</span>
+          {% endif %}
+          <span class="badge badge--category">{{ entry.category_name }}</span>
+          <time class="entry__date" datetime="{{ entry.event_date }}">{{ entry.event_date|date_ru }}</time>
+        </div>
+      </header>
+      <p class="entry__text">{{ entry.text }}</p>
+      <footer class="entry__meta">
+        Добавлено {{ entry.created_at|datetime_ru }}{% if entry.updated_at %} · изменено {{ entry.updated_at|datetime_ru }}{% endif %}
+      </footer>
+    </article>
+    {% endfor %}
+  {% else %}
+    <div class="empty empty--feed">
+      <strong>Записей пока нет</strong>
+      <p>Когда администратор внесёт первую запись, она появится здесь.</p>
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

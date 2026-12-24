@@ -14,13 +14,6 @@
           {% else %}
             <span class="muted">Ссылка на Telegram не указана</span>
           {% endif %}
-          <span class="dot">·</span>
-          {% if person.telegram_user_id %}
-            <span class="badge badge--ok">Бот привязан</span>
-            {% if person.telegram_username %}<span class="muted">@{{ person.telegram_username }}</span>{% endif %}
-          {% else %}
-            <span class="badge badge--muted">Бот не привязан</span>
-          {% endif %}
         </div>
       </div>
     </div>
@@ -66,42 +59,24 @@
 
 <div class="person-layout">
   <aside class="person-aside">
-    <section class="card binding-card" id="binding">
-      <h2>Доступ к Telegram-боту</h2>
-      {% if person.telegram_user_id %}
+    <section class="card binding-card" id="account">
+      <h2>Доступ к сайту</h2>
+      {% if account %}
         <p class="binding-text">
-          Telegram привязан{% if person.telegram_username %} как <strong>@{{ person.telegram_username }}</strong>{% endif %}.
-          Человек видит в боте только свои записи и сводку.
-        </p>
-        <form method="post" action="/people/{{ person.id }}/unbind" data-confirm="Отвязать Telegram? Человек потеряет доступ к боту до новой привязки.">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button type="submit" class="btn btn--ghost btn--small">Отвязать Telegram</button>
-        </form>
-      {% elif invite %}
-        <div class="invite-box">
-          <p><strong>Одноразовая ссылка готова.</strong> Отправьте её человеку. Он должен открыть ссылку и нажать «Старт» в Telegram.</p>
-          {% if invite.url %}
-            <div class="copy-row">
-              <label class="sr-only" for="invite-link">Ссылка для привязки Telegram</label>
-              <input class="input input--mono" id="invite-link" type="text" value="{{ invite.url }}" readonly>
-              <button type="button" class="btn btn--ghost btn--small" data-copy-target="invite-link">Копировать</button>
-            </div>
+          Аккаунт <strong>{{ account.login }}</strong>
+          {% if account.status == 'active' %}
+            <span class="badge badge--ok">Активен</span>
+          {% elif account.status == 'blocked' %}
+            <span class="badge badge--muted">Заблокирован</span>
           {% else %}
-            <p class="hint">Бот ещё не запускался, поэтому ссылка не сформирована. Запустите приложение с указанным <code>BOT_TOKEN</code> или укажите <code>BOT_USERNAME</code> в <code>.env</code>. Пока можно попросить человека отправить боту команду:</p>
-            <div class="copy-row">
-              <label class="sr-only" for="invite-link">Команда для привязки Telegram</label>
-              <input class="input input--mono" id="invite-link" type="text" value="{{ invite.command }}" readonly>
-              <button type="button" class="btn btn--ghost btn--small" data-copy-target="invite-link">Копировать</button>
-            </div>
+            <span class="badge badge--warning">Ожидает подтверждения</span>
           {% endif %}
-          <p class="hint">Ссылка действует до {{ invite.expires_at|datetime_ru }} и сработает один раз.</p>
-        </div>
+        </p>
+        <p class="binding-text muted">В личном кабинете участник видит только свои записи и сводку.</p>
+        <a class="btn btn--ghost btn--small" href="/users">Управление пользователями</a>
       {% else %}
-        <p class="binding-text muted">Telegram ещё не привязан. Создайте одноразовую ссылку и отправьте её человеку — после нажатия «Старт» он сможет смотреть свои записи в боте.</p>
-        <form method="post" action="/people/{{ person.id }}/invite">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button type="submit" class="btn btn--primary btn--small">Привязать Telegram</button>
-        </form>
+        <p class="binding-text muted">Аккаунт ещё не привязан. Участник регистрируется на сайте сам, а администратор подтверждает заявку в разделе «Пользователи».</p>
+        <a class="btn btn--ghost btn--small" href="/users">Открыть пользователей</a>
       {% endif %}
     </section>
 
@@ -143,7 +118,7 @@
           </div>
           <div class="entry__actions">
             <a class="icon-link" href="/entries/{{ entry.id }}/edit">Изменить</a>
-            <form method="post" action="/entries/{{ entry.id }}/delete" data-confirm="Удалить запись? Она исчезнет из ленты и из бота, но останется в истории изменений.">
+            <form method="post" action="/entries/{{ entry.id }}/delete" data-confirm="Удалить запись? Она исчезнет из ленты, но останется в истории изменений.">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <button class="icon-link icon-link--danger" type="submit">Удалить</button>
             </form>
@@ -177,7 +152,7 @@
     {% else %}
       <div class="empty empty--feed">
         <strong>Записей пока нет</strong>
-        <p>Добавьте первую запись в форме — она появится здесь и станет доступна человеку в Telegram-боте.</p>
+        <p>Добавьте первую запись в форме — она появится здесь и в личном кабинете участника после привязки аккаунта.</p>
       </div>
     {% endif %}
   </section>

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from datetime import timedelta
+import sqlite3
 
 import pytest
 
-from app.db import DEFAULT_CATEGORIES, Database, to_iso, utc_now
+from app.db import DEFAULT_CATEGORIES, Database
 from app.validation import ValidationError
 
 
@@ -52,6 +52,7 @@ def test_people_validation_and_counts(db, admin):
     assert people[0]["plus_count"] == 1
     assert people[0]["minus_count"] == 1
     assert people[0]["entries_count"] == 2
+    assert people[0]["account_login"] is None
     assert len(db.list_people("сок")) == 1
     assert len(db.list_people("барс")) == 0
 
@@ -115,59 +116,195 @@ def test_categories_add_and_delete_rules(db, admin):
     assert all(category["name"] != "Наставничество" for category in db.list_categories())
 
 
-def test_invite_flow_and_errors(db, admin):
-    first_id = db.create_person("Сокол", "@sokol")
-    second_id = db.create_person("Барс", "@bars")
-
-    token = db.create_invite(first_id, admin["id"], 24)
-
-    # После успешной привязки новую ссылку создать нельзя.
-    status, person = db.bind_by_invite(token, 111, "sokol_tg")
-    assert status == "ok"
-    assert person["telegram_user_id"] == 111
-    assert person["telegram_username"] == "sokol_tg"
-    assert db.get_person_by_telegram_id(111)["id"] == first_id
-
-    assert db.bind_by_invite(token, 222)[0] == "used"
+def test_user_registration_validation_and_pending(db):
     with pytest.raises(ValidationError):
-        db.create_invite(first_id, admin["id"], 24)
+        db.create_user("ab", "password123", "@sokol")
+    with pytest.raises(ValidationError):
+        db.create_user("bad login", "password123", "@sokol")
+    with pytest.raises(ValidationError):
+        db.create_user("sokol", "short", "@sokol")
+    with pytest.raises(ValidationError):
+        db.create_user("sokol", "password123", "")
+    with pytest.raises(ValidationError):
+        db.create_user("sokol", "password123", "@bad-name")
+    with pytest.raises(ValidationError):
+        db.create_user("sokol", "password123", "https://t.me/sokol/extra")
 
-    second_token = db.create_invite(second_id, admin["id"], 24)
-    assert db.bind_by_invite(second_token, 111, "other")[0] == "tg_already_bound"
-    assert db.get_person(second_id)["telegram_user_id"] is None
+    user_id = db.create_user("Sokol", "password123", "@Sokol_TG")
+    user = db.get_user(user_id)
+    assert user["login"] == "Sokol"
+    assert user["status"] == "pending"
+    assert user["person_id"] is None
+    assert user["telegram_url"] == "https://t.me/Sokol_TG"
+    assert user["password_hash"] != "password123"
+    assert db.count_pending_users() == 1
 
-    # Отвязка и повторная привязка к другому Telegram.
-    assert db.unbind_telegram(first_id) is True
-    new_token = db.create_invite(first_id, admin["id"], 24)
-    status, person = db.bind_by_invite(new_token, 333, None)
-    assert status == "ok"
-    assert person["telegram_user_id"] == 333
+    # Логин уникален без учёта регистра.
+    with pytest.raises(ValidationError):
+        db.create_user("sokol", "password123", "@other")
+
+    assert db.authenticate_user("sokol", "password123")["id"] == user_id
+    assert db.authenticate_user("sokol", "wrong-password") is None
+    assert db.authenticate_user("nobody", "password123") is None
+
+    # Разные форматы юзернейма приводятся к одной ссылке.
+    second_id = db.create_user("bars", "password123", "t.me/bars_tg")
+    assert db.get_user(second_id)["telegram_url"] == "https://t.me/bars_tg"
 
 
-def test_invite_replacement_expiry_and_already_bound(db, admin):
-    person_id = db.create_person("Сокол", None)
-    old_token = db.create_invite(person_id, admin["id"], 24)
-    new_token = db.create_invite(person_id, admin["id"], 24)
+def test_user_approval_creates_person(db, admin):
+    user_id = db.create_user("sokol", "password123", "@sokol_tg")
+    assert db.approve_user(user_id, admin["id"], mode="new")["telegram_action"] == "created"
 
-    assert db.bind_by_invite(old_token, 111)[0] == "invalid"
-    expired_at = utc_now() + timedelta(hours=25)
-    assert db.bind_by_invite(new_token, 111, now=expired_at)[0] == "expired"
-    assert db.get_person(person_id)["telegram_user_id"] is None
+    user = db.get_user(user_id)
+    assert user["status"] == "active"
+    assert user["person_id"] is not None
+    assert user["approved_at"] is not None
+    assert user["approved_by"] == admin["id"]
+    assert db.count_pending_users() == 0
 
-    # Готовим два активных приглашения: одно используется, второе должно увидеть already_bound.
-    valid_token = db.create_invite(person_id, admin["id"], 24)
-    now = utc_now()
-    with db.connect() as conn:
-        conn.execute(
-            """
-            INSERT INTO telegram_invites(token, person_id, created_by, created_at, expires_at)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            ("manual-token", person_id, admin["id"], to_iso(now), to_iso(now + timedelta(hours=24))),
-        )
-    assert db.bind_by_invite(valid_token, 111)[0] == "ok"
-    assert db.bind_by_invite("manual-token", 222)[0] == "already_bound"
-    assert db.bind_by_invite("missing-token", 222)[0] == "invalid"
+    person = db.get_person(user["person_id"])
+    assert person["nickname"] == "sokol"
+    assert person["telegram_url"] == "https://t.me/sokol_tg"
+    assert db.get_user_by_person_id(person["id"])["id"] == user_id
+
+    listed = db.list_people()
+    assert listed[0]["account_login"] == "sokol"
+    assert listed[0]["account_status"] == "active"
+    assert db.get_overall_stats()["linked_count"] == 1
+
+    with pytest.raises(ValidationError):
+        db.approve_user(user_id, admin["id"], mode="new")
+
+    # Если ник уже занят, создание нового человека не проходит.
+    db.create_person("Bars", None)
+    second_id = db.create_user("bars", "password123", "@bars")
+    with pytest.raises(ValidationError):
+        db.approve_user(second_id, admin["id"], mode="new")
+    assert db.get_user(second_id)["status"] == "pending"
+
+
+def test_user_approval_existing_person_telegram_rules(db, admin):
+    empty_id = db.create_person("Сокол", None)
+    first_user = db.create_user("sokol", "password123", "@sokol")
+    result = db.approve_user(first_user, admin["id"], mode="existing", person_id=empty_id)
+    assert result["telegram_action"] == "filled"
+    assert db.get_person(empty_id)["telegram_url"] == "https://t.me/sokol"
+
+    old_tg_id = db.create_person("Барс", "@old_bars")
+    second_user = db.create_user("bars", "password123", "@new_bars")
+    result = db.approve_user(second_user, admin["id"], mode="existing", person_id=old_tg_id)
+    assert result["telegram_action"] == "kept"
+    assert db.get_person(old_tg_id)["telegram_url"] == "https://t.me/old_bars"
+
+    same_tg_id = db.create_person("Волк", "@volk")
+    third_user = db.create_user("volk", "password123", "t.me/volk")
+    result = db.approve_user(third_user, admin["id"], mode="existing", person_id=same_tg_id)
+    assert result["telegram_action"] == "same"
+    assert db.get_person(same_tg_id)["telegram_url"] == "https://t.me/volk"
+
+    # К одной странице нельзя привязать второй аккаунт.
+    fourth_user = db.create_user("other", "password123", "@other")
+    with pytest.raises(ValidationError):
+        db.approve_user(fourth_user, admin["id"], mode="existing", person_id=empty_id)
+
+    with pytest.raises(ValidationError):
+        db.approve_user(fourth_user, admin["id"], mode="existing", person_id=9999)
+    with pytest.raises(ValidationError):
+        db.approve_user(fourth_user, admin["id"], mode="unknown")
+    assert db.get_user(fourth_user)["status"] == "pending"
+
+
+def test_user_reject_block_unblock_and_delete(db, admin):
+    pending_id = db.create_user("sokol", "password123", "@sokol")
+    with pytest.raises(ValidationError):
+        db.block_user(pending_id)
+    db.reject_user(pending_id)
+    assert db.get_user(pending_id) is None
+
+    user_id = db.create_user("sokol", "password123", "@sokol")
+    result = db.approve_user(user_id, admin["id"], mode="new")
+    person_id = result["person"]["id"]
+
+    db.block_user(user_id)
+    assert db.get_user(user_id)["status"] == "blocked"
+    assert db.get_person(person_id) is not None
+    with pytest.raises(ValidationError):
+        db.block_user(user_id)
+
+    db.unblock_user(user_id)
+    assert db.get_user(user_id)["status"] == "active"
+    with pytest.raises(ValidationError):
+        db.reject_user(user_id)
+
+    db.delete_user(user_id)
+    assert db.get_user(user_id) is None
+    assert db.get_person(person_id) is not None
+
+    # Логин освободился, можно зарегистрироваться заново.
+    assert db.create_user("sokol", "password999", "@new_sokol") > 0
+
+
+def test_legacy_telegram_schema_is_migrated(tmp_path):
+    path = tmp_path / "legacy.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        INSERT INTO settings(key, value) VALUES ('bot_username', 'old_bot');
+
+        CREATE TABLE people (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            nickname TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            nickname_folded TEXT NOT NULL UNIQUE,
+            telegram_url TEXT,
+            telegram_user_id INTEGER UNIQUE,
+            telegram_username TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        INSERT INTO people(
+            nickname, nickname_folded, telegram_url,
+            telegram_user_id, telegram_username, created_at, updated_at
+        ) VALUES ('Сокол', 'сокол', 'https://t.me/sokol', 777, 'sokol', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00');
+
+        CREATE TABLE telegram_invites (
+            token TEXT PRIMARY KEY,
+            person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+            created_by INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            used_at TEXT
+        );
+        INSERT INTO telegram_invites(token, person_id, created_by, created_at, expires_at)
+        VALUES ('token', 1, 1, '2026-01-01T00:00:00+00:00', '2026-01-02T00:00:00+00:00');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    database = Database(path)
+    database.initialize()
+
+    with database.connect() as check_conn:
+        columns = {row["name"] for row in check_conn.execute("PRAGMA table_info(people)")}
+        assert "telegram_user_id" not in columns
+        assert "telegram_username" not in columns
+        invites = check_conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'telegram_invites'"
+        ).fetchone()
+        assert invites is None
+        assert check_conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+    person = database.get_person(1)
+    assert person["nickname"] == "Сокол"
+    assert person["telegram_url"] == "https://t.me/sokol"
+    assert database.get_setting("bot_username") is None
+
+    admin_id = database.create_admin("admin", "password123")
+    category = category_id(database, "Помощь")
+    entry_id = database.create_entry(1, admin_id, 1, category, "Проверка", "2026-12-20")
+    assert database.get_entry(entry_id)["person_id"] == 1
 
 
 def test_backup_creates_readable_copy(db, admin, tmp_path):

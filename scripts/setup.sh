@@ -14,8 +14,7 @@ fi
 if [ ! -f .env ]; then
   cp .env.example .env
   echo
-  echo "Создан файл .env."
-  echo "Откройте его и впишите BOT_TOKEN от @BotFather, если нужен Telegram-бот."
+  echo "Создан файл .env. При необходимости отредактируйте его."
 fi
 
 echo
@@ -23,4 +22,4 @@ echo
 
 echo
 echo "Готово. Запуск: ./run.sh"
-echo "Админ-панель: http://127.0.0.1:8000"
+echo "Сайт: http://127.0.0.1:8000"

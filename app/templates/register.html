@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Регистрация — Журнал вклада{% endblock %}
+{% block content %}
+<section class="auth-card auth-card--wide">
+  <div class="auth-brand">
+    <span class="brand__mark brand__mark--large">9×42</span>
+    <div>
+      <strong>Журнал вклада</strong>
+      <span>9 взвод · 1 батальон</span>
+    </div>
+  </div>
+  <h1>Регистрация участника</h1>
+  <p class="muted">После регистрации заявка попадёт администратору. До подтверждения записи будут недоступны.</p>
+  {% if errors %}
+  <div class="alert alert--error" role="alert">
+    {% for error in errors %}<div>{{ error }}</div>{% endfor %}
+  </div>
+  {% endif %}
+  <form method="post" action="/account/register" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field">
+      <span>Логин</span>
+      <input class="input" type="text" name="login" value="{{ login }}" autocomplete="username" maxlength="32" required autofocus placeholder="Например, sokol">
+      <small>3–32 символа: латинские буквы, цифры, точка, дефис и подчёркивание. Не ник — нужен только для входа.</small>
+    </label>
+    <label class="field">
+      <span>Telegram-юзернейм</span>
+      <input class="input" type="text" name="telegram_username" value="{{ telegram_username }}" maxlength="255" required placeholder="@username">
+      <small>Обязательно для связи. Можно писать @username, username или t.me/username.</small>
+    </label>
+    <label class="field">
+      <span>Пароль</span>
+      <input class="input" type="password" name="password" autocomplete="new-password" minlength="8" required>
+      <small>Не короче 8 символов.</small>
+    </label>
+    <label class="field">
+      <span>Повторите пароль</span>
+      <input class="input" type="password" name="password_repeat" autocomplete="new-password" minlength="8" required>
+    </label>
+    <button class="btn btn--primary btn--wide" type="submit">Отправить заявку</button>
+  </form>
+  <div class="auth-links">
+    <a href="/account/login">Уже есть аккаунт? Войти</a>
+    <a href="/">На главную</a>
+  </div>
+</section>
+{% endblock %}

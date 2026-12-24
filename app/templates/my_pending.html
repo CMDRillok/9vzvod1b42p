@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Заявка на рассмотрении — Журнал вклада{% endblock %}
+{% block content %}
+<section class="card card--narrow pending-card">
+  <p class="eyebrow">Личный кабинет</p>
+  <h1>Заявка на рассмотрении</h1>
+  <p class="muted">
+    Здравствуйте, <strong>{{ user.login }}</strong>. Администратор проверит заявку и привяжет
+    ваш аккаунт к странице участника. После этого здесь появятся только ваши записи и сводка.
+  </p>
+  <dl class="info-list">
+    <div>
+      <dt>Логин</dt>
+      <dd>{{ user.login }}</dd>
+    </div>
+    <div>
+      <dt>Telegram</dt>
+      <dd>
+        {% if telegram_url %}
+          <a href="{{ telegram_url }}" target="_blank" rel="noopener noreferrer">{{ telegram_url|replace('https://', '') }}</a>
+        {% else %}
+          <span class="muted">не указан</span>
+        {% endif %}
+      </dd>
+    </div>
+    <div>
+      <dt>Статус</dt>
+      <dd><span class="badge badge--warning">Ожидает подтверждения</span></dd>
+    </div>
+  </dl>
+  <p class="muted">Если данные указаны неверно, сообщите администратору. Выйти из аккаунта можно кнопкой в шапке.</p>
+</section>
+{% endblock %}

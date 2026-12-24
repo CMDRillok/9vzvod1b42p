@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% block title %}Люди — Журнал вклада{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <p class="eyebrow">Состав</p>
+    <h1>Люди</h1>
+    <p class="muted">У каждого человека своя страница с записями и сводкой. В Telegram-боте он видит только свои данные.</p>
+  </div>
+  <a class="btn btn--primary" href="/people/new">+ Добавить человека</a>
+</div>
+
+<section class="stats-row" aria-label="Общая сводка">
+  <div class="stat">
+    <span class="stat__label">Человек</span>
+    <strong class="stat__value">{{ stats.people_count }}</strong>
+  </div>
+  <div class="stat">
+    <span class="stat__label">Привязаны к боту</span>
+    <strong class="stat__value">{{ stats.bound_count }}</strong>
+  </div>
+  <div class="stat stat--plus">
+    <span class="stat__label">Заслуги</span>
+    <strong class="stat__value">+{{ stats.plus_count }}</strong>
+  </div>
+  <div class="stat stat--minus">
+    <span class="stat__label">Замечания</span>
+    <strong class="stat__value">−{{ stats.minus_count }}</strong>
+  </div>
+</section>
+
+<section class="card card--table">
+  <div class="toolbar">
+    <form method="get" action="/people" class="search-form" role="search">
+      <label class="sr-only" for="people-search">Поиск по нику</label>
+      <input class="input" id="people-search" type="search" name="q" value="{{ query }}" placeholder="Поиск по нику…">
+      <button class="btn btn--ghost" type="submit">Найти</button>
+      {% if query %}<a class="btn btn--ghost" href="/people">Сбросить</a>{% endif %}
+    </form>
+    <span class="muted toolbar__count">
+      {% if query %}Найдено: {{ people|length }} из {{ stats.people_count }}{% else %}Всего: {{ stats.people_count }}{% endif %}
+    </span>
+  </div>
+
+  {% if people %}
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Человек</th>
+          <th>Telegram</th>
+          <th>Доступ к боту</th>
+          <th class="num">Заслуги</th>
+          <th class="num">Замечания</th>
+          <th><span class="sr-only">Действия</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for person in people %}
+        <tr>
+          <td>
+            <a class="person-link" href="/people/{{ person.id }}">
+              <span class="avatar">{{ person.nickname[:1]|upper }}</span>
+              <span>{{ person.nickname }}</span>
+            </a>
+          </td>
+          <td>
+            {% if person.telegram_url %}
+              <a class="tg-link" href="{{ person.telegram_url }}" target="_blank" rel="noopener noreferrer">{{ person.telegram_url|replace('https://', '') }}</a>
+            {% else %}
+              <span class="muted">—</span>
+            {% endif %}
+          </td>
+          <td>
+            {% if person.telegram_user_id %}
+              <span class="badge badge--ok">Привязан</span>
+              {% if person.telegram_username %}<span class="muted">@{{ person.telegram_username }}</span>{% endif %}
+            {% else %}
+              <span class="badge badge--muted">Не привязан</span>
+            {% endif %}
+          </td>
+          <td class="num"><span class="count count--plus">+{{ person.plus_count }}</span></td>
+          <td class="num"><span class="count count--minus">−{{ person.minus_count }}</span></td>
+          <td class="actions"><a class="btn btn--ghost btn--small" href="/people/{{ person.id }}">Открыть</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+    {% if query %}
+    <div class="empty">
+      <strong>Никого не найдено</strong>
+      <p>По запросу «{{ query }}» нет людей. <a href="/people">Сбросить поиск</a></p>
+    </div>
+    {% else %}
+    <div class="empty">
+      <strong>Пока нет ни одного человека</strong>
+      <p>Добавьте первого — у него появится страница с записями и сводкой.</p>
+      <a class="btn btn--primary" href="/people/new">Добавить человека</a>
+    </div>
+    {% endif %}
+  {% endif %}
+</section>
+{% endblock %}

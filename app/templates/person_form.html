@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} — Журнал вклада{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <a class="back" href="{{ cancel_url }}">← Назад</a>
+    <h1>{{ title }}</h1>
+    <p class="muted">ФИО не хранится: только ник и, при желании, ссылка на Telegram.</p>
+  </div>
+</div>
+
+<section class="card card--narrow">
+  {% if errors %}
+  <div class="alert alert--error" role="alert">
+    {% for error in errors %}<div>{{ error }}</div>{% endfor %}
+  </div>
+  {% endif %}
+  <form method="post" action="{{ form_action }}" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field">
+      <span>Ник</span>
+      <input class="input" type="text" name="nickname" value="{{ nickname }}" maxlength="64" required autofocus placeholder="Например, Сокол">
+      <small>Ник должен быть уникальным. Его увидят администраторы и сам человек в боте.</small>
+    </label>
+    <label class="field">
+      <span>Ссылка на Telegram <em>необязательно</em></span>
+      <input class="input" type="text" name="telegram_url" value="{{ telegram_url }}" maxlength="255" placeholder="https://t.me/username или @username">
+      <small>Это контакт для админов. Для доступа к боту нужна отдельная одноразовая ссылка привязки — она создаётся на странице человека.</small>
+    </label>
+    <div class="form-actions">
+      <button class="btn btn--primary" type="submit">{{ submit_label }}</button>
+      <a class="btn btn--ghost" href="{{ cancel_url }}">Отмена</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

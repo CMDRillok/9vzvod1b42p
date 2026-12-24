@@ -1,0 +1,29 @@
+<fieldset class="sign-switch">
+  <legend>Тип записи</legend>
+  <label class="sign-option sign-option--plus">
+    <input type="radio" name="sign" value="1" {% if form.sign != '-1' %}checked{% endif %}>
+    <span>✅ Заслуга</span>
+  </label>
+  <label class="sign-option sign-option--minus">
+    <input type="radio" name="sign" value="-1" {% if form.sign == '-1' %}checked{% endif %}>
+    <span>⚠️ Замечание</span>
+  </label>
+</fieldset>
+<label class="field">
+  <span>Категория</span>
+  <select class="input" name="category_id" required>
+    <option value="">— выберите —</option>
+    {% for category in categories %}
+      <option value="{{ category.id }}" {% if form.category_id|string == category.id|string %}selected{% endif %}>{{ category.name }}</option>
+    {% endfor %}
+  </select>
+</label>
+<label class="field">
+  <span>Дата события</span>
+  <input class="input" type="date" name="event_date" value="{{ form.event_date }}" max="{{ today }}" required>
+</label>
+<label class="field">
+  <span>Что произошло</span>
+  <textarea class="input" name="text" rows="5" maxlength="2000" required placeholder="Коротко и по факту: что именно сделал человек">{{ form.text }}</textarea>
+  <small>До 2000 символов. Текст увидят администраторы и сам человек в боте.</small>
+</label>

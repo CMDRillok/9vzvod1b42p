@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Изменение записи — Журнал вклада{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <a class="back" href="{{ cancel_url }}">← К странице {{ person.nickname }}</a>
+    <h1>Изменить запись</h1>
+    <p class="muted">Запись: <strong>{{ person.nickname }}</strong>. Предыдущая версия останется в истории изменений.</p>
+  </div>
+</div>
+
+<section class="card card--narrow">
+  {% if errors %}
+  <div class="alert alert--error" role="alert">
+    {% for error in errors %}<div>{{ error }}</div>{% endfor %}
+  </div>
+  {% endif %}
+  <form method="post" action="{{ form_action }}" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% include "_entry_fields.html" %}
+    <div class="form-actions">
+      <button class="btn btn--primary" type="submit">Сохранить изменения</button>
+      <a class="btn btn--ghost" href="{{ cancel_url }}">Отмена</a>
+    </div>
+  </form>
+  <hr class="divider">
+  <form method="post" action="/entries/{{ entry.id }}/delete" data-confirm="Удалить запись? Она исчезнет из ленты и из бота, но останется в истории изменений.">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn btn--ghost btn--danger btn--small">Удалить запись</button>
+  </form>
+</section>
+{% endblock %}

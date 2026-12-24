@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Вход — Журнал вклада{% endblock %}
+{% block content %}
+<section class="auth-card">
+  <div class="auth-brand">
+    <span class="brand__mark brand__mark--large">9×42</span>
+    <div>
+      <strong>Журнал вклада</strong>
+      <span>9 взвод · 1 батальон</span>
+    </div>
+  </div>
+  <h1>Вход для администраторов</h1>
+  <p class="muted">Панель доступна только администраторам. Участники смотрят свои записи через Telegram-бота.</p>
+  {% if error %}<div class="alert alert--error">{{ error }}</div>{% endif %}
+  <form method="post" action="/login" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field">
+      <span>Логин</span>
+      <input class="input" type="text" name="username" value="{{ username }}" autocomplete="username" maxlength="32" required autofocus>
+    </label>
+    <label class="field">
+      <span>Пароль</span>
+      <input class="input" type="password" name="password" autocomplete="current-password" required>
+    </label>
+    <button class="btn btn--primary btn--wide" type="submit">Войти</button>
+  </form>
+</section>
+{% endblock %}

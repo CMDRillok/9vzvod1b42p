@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Журнал вклада{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}">
+  <script src="{{ url_for('static', path='app.js') }}" defer></script>
+</head>
+<body class="{% if not admin %}auth-body{% endif %}">
+{% if admin %}
+<header class="topbar">
+  <div class="topbar__inner">
+    <a class="brand" href="/people" aria-label="На главную">
+      <span class="brand__mark">9×42</span>
+      <span class="brand__text">
+        <strong>Журнал вклада</strong>
+        <small>9 взвод · 1 батальон</small>
+      </span>
+    </a>
+    <nav class="nav" aria-label="Основная навигация">
+      <a href="/people" class="nav__link {% if current_path.startswith('/people') or current_path.startswith('/entries') %}is-active{% endif %}">Люди</a>
+      <a href="/categories" class="nav__link {% if current_path.startswith('/categories') %}is-active{% endif %}">Категории</a>
+    </nav>
+    <div class="userbox">
+      <span class="userbox__name" title="Администратор">{{ admin.username }}</span>
+      <form method="post" action="/logout">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn btn--ghost btn--small">Выйти</button>
+      </form>
+    </div>
+  </div>
+</header>
+{% endif %}
+<main class="{% if admin %}container{% else %}auth-shell{% endif %}">
+  {% if flashes %}
+  <div class="flashes" aria-live="polite">
+    {% for flash in flashes %}
+      <div class="alert alert--{{ flash.level }}">{{ flash.message }}</div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% block content %}{% endblock %}
+</main>
+{% if admin %}<footer class="footer">Локальный журнал · данные хранятся на этом компьютере</footer>{% endif %}
+</body>
+</html>

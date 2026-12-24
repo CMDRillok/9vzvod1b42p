@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Ошибка {{ status_code }} — Журнал вклада{% endblock %}
+{% block content %}
+<section class="error-page">
+  <div class="error-code">{{ status_code }}</div>
+  <h1>{% if status_code == 404 %}Ничего не найдено{% elif status_code == 403 %}Доступ запрещён{% else %}Что-то пошло не так{% endif %}</h1>
+  <p>{{ detail }}</p>
+  <a class="btn btn--primary" href="/people">К списку людей</a>
+</section>
+{% endblock %}

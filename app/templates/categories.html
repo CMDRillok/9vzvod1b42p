@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}Категории — Журнал вклада{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <p class="eyebrow">Справочник</p>
+    <h1>Категории</h1>
+    <p class="muted">Категории используются в записях и в сводке. Добавлять можно сколько угодно; удалить — только категорию, по которой ещё нет записей.</p>
+  </div>
+</div>
+
+<div class="two-col">
+  <section class="card">
+    <h2>Добавить категорию</h2>
+    {% if error %}
+    <div class="alert alert--error" role="alert">{{ error }}</div>
+    {% endif %}
+    <form method="post" action="/categories" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label class="field">
+        <span>Название</span>
+        <input class="input" type="text" name="name" value="{{ new_name }}" maxlength="48" required placeholder="Например, Наставничество">
+      </label>
+      <div>
+        <button class="btn btn--primary" type="submit">Добавить категорию</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>Список категорий <span class="muted heading-count">{{ categories|length }}</span></h2>
+    {% if categories %}
+    <ul class="category-list">
+      {% for category in categories %}
+      <li>
+        <div>
+          <strong>{{ category.name }}</strong>
+          <small>{% if category.usage_count %}Записей: {{ category.usage_count }}{% else %}Пока не используется{% endif %}</small>
+        </div>
+        {% if category.usage_count == 0 %}
+        <form method="post" action="/categories/{{ category.id }}/delete" data-confirm="Удалить категорию «{{ category.name }}»?">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="btn btn--ghost btn--small btn--danger" type="submit">Удалить</button>
+        </form>
+        {% else %}
+        <span class="badge badge--muted">Используется</span>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <div class="empty">
+      <strong>Категорий пока нет</strong>
+      <p>Добавьте первую категорию, чтобы можно было вносить записи.</p>
+    </div>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

@@ -10,7 +10,7 @@
     </div>
   </div>
   <h1>Вход для участников</h1>
-  <p class="muted">Здесь вы увидите только свои записи, сводку и проекты, в которых участвовали.</p>
+  <p class="muted">Здесь вы увидите только свои записи, сводку, проекты и пруфы.</p>
   {% if error %}<div class="alert alert--error">{{ error }}</div>{% endif %}
   <form method="post" action="/account/login" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

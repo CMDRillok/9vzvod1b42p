@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Отправить пруф — Журнал вклада{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <a class="back" href="/proofs">← К пруфам</a>
+    <p class="eyebrow">Доказательство работы</p>
+    <h1>Отправить пруф</h1>
+    <p class="muted">Прикрепите хотя бы одну фотографию. Проект выбирать необязательно: пруф может быть самостоятельным — например, о выполнении приказа или поручения.</p>
+  </div>
+</div>
+
+<section class="card card--narrow proof-form-card">
+  {% if errors %}
+  <div class="alert alert--error" role="alert">
+    {% for error in errors %}<div>{{ error }}</div>{% endfor %}
+  </div>
+  {% endif %}
+  <form method="post" action="/proofs/new" enctype="multipart/form-data" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field">
+      <span>Проект <em>необязательно</em></span>
+      <select class="input" name="project_id">
+        <option value="">Без проекта — самостоятельный пруф</option>
+        {% for project in projects %}
+        <option value="{{ project.id }}" {% if selected_project_id == project.id|string %}selected{% endif %}>{{ project.title }} · {{ project.event_date|date_ru }}</option>
+        {% endfor %}
+      </select>
+      <small>{% if projects %}Если выбрать проект, после одобрения администратором вы автоматически будете прикреплены к нему.{% else %}Активных проектов пока нет — пруф можно отправить как самостоятельный.{% endif %}</small>
+    </label>
+    <label class="field">
+      <span>Комментарий <em>необязательно</em></span>
+      <textarea class="input" name="comment" rows="5" maxlength="2000" placeholder="Что именно подтверждают фотографии: этап работы, задача, приказ…">{{ comment }}</textarea>
+      <small>До 2000 символов.</small>
+    </label>
+    <label class="field">
+      <span>Фотографии <em>обязательно, от 1 до 5</em></span>
+      <input class="input input--file" type="file" name="photos" accept="image/jpeg,image/png,image/webp,image/gif" multiple required>
+      <small>JPEG, PNG, WebP или GIF. Каждая фотография — до 5 МБ. Можно выбрать сразу несколько файлов.</small>
+    </label>
+    <div class="form-actions">
+      <button class="btn btn--primary" type="submit">Отправить на проверку</button>
+      <a class="btn btn--ghost" href="/proofs">Отмена</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

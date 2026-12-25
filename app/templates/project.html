@@ -21,6 +21,10 @@
       <button class="btn btn--ghost btn--danger" type="submit">Удалить проект</button>
     </form>
   </div>
+  {% elif viewer_role == 'user' %}
+  <div class="profile-head__actions">
+    <a class="btn btn--primary" href="/proofs/new?project_id={{ project.id }}">Отправить пруф</a>
+  </div>
   {% endif %}
 </div>
 

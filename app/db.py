@@ -9,6 +9,7 @@ from typing import Any, Iterable, Iterator
 
 from .security import hash_password, verify_password
 from .validation import (
+    MAX_PROOF_PHOTOS,
     ValidationError,
     normalize_telegram_url,
     parse_event_date,
@@ -21,6 +22,7 @@ from .validation import (
     validate_password,
     validate_project_description,
     validate_project_title,
+    validate_proof_comment,
     validate_telegram_username,
     validate_user_login,
 )
@@ -149,6 +151,41 @@ CREATE TABLE IF NOT EXISTS project_revisions (
 
 CREATE INDEX IF NOT EXISTS idx_project_revisions_project
     ON project_revisions(project_id);
+
+CREATE TABLE IF NOT EXISTS proofs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+    comment TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'approved', 'rejected')),
+    created_at TEXT NOT NULL,
+    reviewed_at TEXT,
+    reviewed_by INTEGER REFERENCES admins(id),
+    deleted_at TEXT,
+    deleted_by INTEGER REFERENCES admins(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_proofs_active
+    ON proofs(deleted_at, status, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_proofs_person
+    ON proofs(person_id, deleted_at, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_proofs_project
+    ON proofs(project_id, deleted_at);
+
+CREATE TABLE IF NOT EXISTS proof_photos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    proof_id INTEGER NOT NULL REFERENCES proofs(id) ON DELETE CASCADE,
+    filename TEXT NOT NULL,
+    position INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_proof_photos_proof
+    ON proof_photos(proof_id, position, id);
 """
 
 
@@ -1204,6 +1241,308 @@ class Database:
             item["had_photo"] = bool(item["had_photo"])
             revisions.append(item)
         return revisions
+
+    # ---------------------------------------------------------------------- proofs
+
+    @staticmethod
+    def _normalize_proof_project_id(
+        conn: sqlite3.Connection, project_id: object
+    ) -> int | None:
+        if project_id is None:
+            return None
+        raw = str(project_id).strip()
+        if not raw:
+            return None
+        try:
+            parsed = int(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValidationError("Выбранный проект не найден.") from exc
+        if parsed <= 0:
+            raise ValidationError("Выбранный проект не найден.")
+        project = conn.execute(
+            "SELECT id FROM projects WHERE id = ? AND deleted_at IS NULL", (parsed,)
+        ).fetchone()
+        if project is None:
+            raise ValidationError("Выбранный проект не найден.")
+        return parsed
+
+    @staticmethod
+    def _normalize_proof_filenames(photo_filenames: object) -> list[str]:
+        if photo_filenames is None:
+            raw: list[object] = []
+        elif isinstance(photo_filenames, str):
+            raw = [photo_filenames]
+        else:
+            try:
+                raw = list(photo_filenames)  # type: ignore[arg-type]
+            except TypeError as exc:
+                raise ValidationError("Прикрепите хотя бы одну фотографию.") from exc
+        if not raw:
+            raise ValidationError("Прикрепите хотя бы одну фотографию.")
+        if len(raw) > MAX_PROOF_PHOTOS:
+            raise ValidationError(
+                f"К пруфу можно прикрепить не больше {MAX_PROOF_PHOTOS} фотографий."
+            )
+        clean: list[str] = []
+        for name in raw:
+            if not isinstance(name, str) or not name.strip() or Path(name).name != name:
+                raise ValidationError("Некорректное имя файла фотографии.")
+            clean.append(name)
+        return clean
+
+    @staticmethod
+    def _proof_photos_map(
+        conn: sqlite3.Connection, proof_ids: list[int]
+    ) -> dict[int, list[dict[str, Any]]]:
+        if not proof_ids:
+            return {}
+        placeholders = ",".join("?" for _ in proof_ids)
+        rows = conn.execute(
+            f"""
+            SELECT id, proof_id, filename, position, created_at
+            FROM proof_photos
+            WHERE proof_id IN ({placeholders})
+            ORDER BY proof_id, position, id
+            """,
+            tuple(proof_ids),
+        ).fetchall()
+        grouped: dict[int, list[dict[str, Any]]] = {
+            proof_id: [] for proof_id in proof_ids
+        }
+        for row in rows:
+            grouped[int(row["proof_id"])].append(
+                {
+                    "id": int(row["id"]),
+                    "filename": row["filename"],
+                    "position": int(row["position"]),
+                    "created_at": row["created_at"],
+                }
+            )
+        return grouped
+
+    def _hydrate_proofs(
+        self, conn: sqlite3.Connection, rows: Iterable[sqlite3.Row]
+    ) -> list[dict[str, Any]]:
+        proofs = [dict(row) for row in rows]
+        photos_map = self._proof_photos_map(conn, [proof["id"] for proof in proofs])
+        for proof in proofs:
+            proof["photos"] = photos_map.get(proof["id"], [])
+            proof["project_deleted"] = bool(proof.get("project_deleted"))
+        return proofs
+
+    @staticmethod
+    def _proof_select_sql() -> str:
+        return """
+            SELECT
+                pr.*,
+                p.nickname AS author_nickname,
+                p.telegram_url AS author_telegram_url,
+                reviewer.username AS reviewer_username,
+                proj.title AS project_title,
+                CASE
+                    WHEN pr.project_id IS NOT NULL AND proj.deleted_at IS NOT NULL THEN 1
+                    ELSE 0
+                END AS project_deleted
+            FROM proofs pr
+            JOIN people p ON p.id = pr.person_id
+            LEFT JOIN admins reviewer ON reviewer.id = pr.reviewed_by
+            LEFT JOIN projects proj ON proj.id = pr.project_id
+        """
+
+    def _active_proof_row(
+        self, conn: sqlite3.Connection, proof_id: int
+    ) -> sqlite3.Row | None:
+        return conn.execute(
+            self._proof_select_sql()
+            + " WHERE pr.id = ? AND pr.deleted_at IS NULL",
+            (proof_id,),
+        ).fetchone()
+
+    def create_proof(
+        self,
+        person_id: int,
+        user_id: int | None,
+        project_id: object,
+        comment: str,
+        photo_filenames: object,
+    ) -> int:
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            person = conn.execute(
+                "SELECT id FROM people WHERE id = ?", (person_id,)
+            ).fetchone()
+            if person is None:
+                raise ValidationError("Человек не найден.")
+            if user_id is not None:
+                user = conn.execute(
+                    "SELECT id, person_id, status FROM users WHERE id = ?", (user_id,)
+                ).fetchone()
+                if (
+                    user is None
+                    or user["status"] != "active"
+                    or user["person_id"] != person_id
+                ):
+                    raise ValidationError(
+                        "Пруф можно отправить только из активного аккаунта участника."
+                    )
+            clean_comment = validate_proof_comment(comment)
+            clean_project_id = self._normalize_proof_project_id(conn, project_id)
+            clean_filenames = self._normalize_proof_filenames(photo_filenames)
+            now = utc_now_iso()
+            cur = conn.execute(
+                """
+                INSERT INTO proofs(person_id, user_id, project_id, comment, status, created_at)
+                VALUES (?, ?, ?, ?, 'pending', ?)
+                """,
+                (person_id, user_id, clean_project_id, clean_comment, now),
+            )
+            proof_id = int(cur.lastrowid)
+            conn.executemany(
+                """
+                INSERT INTO proof_photos(proof_id, filename, position, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                [
+                    (proof_id, filename, position, now)
+                    for position, filename in enumerate(clean_filenames)
+                ],
+            )
+            return proof_id
+
+    def get_proof(self, proof_id: int) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = self._active_proof_row(conn, proof_id)
+            if row is None:
+                return None
+            return self._hydrate_proofs(conn, [row])[0]
+
+    def list_proofs(self) -> list[dict[str, Any]]:
+        """Все активные пруфы для администратора: сначала ожидающие решения."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                self._proof_select_sql()
+                + """
+                WHERE pr.deleted_at IS NULL
+                ORDER BY
+                    CASE pr.status WHEN 'pending' THEN 0 ELSE 1 END,
+                    pr.created_at DESC,
+                    pr.id DESC
+                """
+            ).fetchall()
+            return self._hydrate_proofs(conn, rows)
+
+    def list_proofs_for_person(self, person_id: int) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                self._proof_select_sql()
+                + """
+                WHERE pr.deleted_at IS NULL AND pr.person_id = ?
+                ORDER BY pr.created_at DESC, pr.id DESC
+                """,
+                (person_id,),
+            ).fetchall()
+            return self._hydrate_proofs(conn, rows)
+
+    def count_pending_proofs(self) -> int:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM proofs WHERE deleted_at IS NULL AND status = 'pending'"
+            ).fetchone()
+        return int(row["n"])
+
+    def approve_proof(self, proof_id: int, admin_id: int) -> dict[str, Any]:
+        """Одобряет пруф; при наличии проекта прикрепляет автора к проекту."""
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = self._active_proof_row(conn, proof_id)
+            if row is None:
+                raise ValidationError("Пруф не найден или уже удалён.")
+            if row["status"] != "pending":
+                raise ValidationError("Решение по этому пруфу уже принято.")
+            now = utc_now_iso()
+            newly_attached = False
+            if row["project_id"] is not None:
+                project_row = self._active_project_row(conn, int(row["project_id"]))
+                if project_row is None:
+                    raise ValidationError(
+                        "Проект уже удалён — прикрепить к нему пруф нельзя. "
+                        "Отклоните или удалите пруф."
+                    )
+                already = conn.execute(
+                    """
+                    SELECT 1 FROM project_people
+                    WHERE project_id = ? AND person_id = ?
+                    """,
+                    (row["project_id"], row["person_id"]),
+                ).fetchone()
+                if already is None:
+                    project = self._hydrate_projects(conn, [project_row])[0]
+                    self._record_project_revision(
+                        conn,
+                        project,
+                        admin_id=admin_id,
+                        changed_at=now,
+                        action="edited",
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO project_people(project_id, person_id, added_at)
+                        VALUES (?, ?, ?)
+                        """,
+                        (row["project_id"], row["person_id"], now),
+                    )
+                    conn.execute(
+                        "UPDATE projects SET updated_at = ? WHERE id = ?",
+                        (now, row["project_id"]),
+                    )
+                    newly_attached = True
+            conn.execute(
+                """
+                UPDATE proofs
+                SET status = 'approved', reviewed_at = ?, reviewed_by = ?
+                WHERE id = ?
+                """,
+                (now, admin_id, proof_id),
+            )
+            updated_row = self._active_proof_row(conn, proof_id)
+            assert updated_row is not None
+            updated = self._hydrate_proofs(conn, [updated_row])[0]
+            return {"proof": updated, "newly_attached": newly_attached}
+
+    def reject_proof(self, proof_id: int, admin_id: int) -> dict[str, Any]:
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = self._active_proof_row(conn, proof_id)
+            if row is None:
+                raise ValidationError("Пруф не найден или уже удалён.")
+            if row["status"] != "pending":
+                raise ValidationError("Решение по этому пруфу уже принято.")
+            now = utc_now_iso()
+            conn.execute(
+                """
+                UPDATE proofs
+                SET status = 'rejected', reviewed_at = ?, reviewed_by = ?
+                WHERE id = ?
+                """,
+                (now, admin_id, proof_id),
+            )
+            updated_row = self._active_proof_row(conn, proof_id)
+            assert updated_row is not None
+            return self._hydrate_proofs(conn, [updated_row])[0]
+
+    def delete_proof(self, proof_id: int, admin_id: int) -> None:
+        """Мягко удаляет пруф; файлы фотографий остаются на диске."""
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT id FROM proofs WHERE id = ? AND deleted_at IS NULL", (proof_id,)
+            ).fetchone()
+            if row is None:
+                raise ValidationError("Пруф не найден или уже удалён.")
+            conn.execute(
+                "UPDATE proofs SET deleted_at = ?, deleted_by = ? WHERE id = ?",
+                (utc_now_iso(), admin_id, proof_id),
+            )
 
     # ---------------------------------------------------------------------- backup
 

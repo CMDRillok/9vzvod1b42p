@@ -421,6 +421,158 @@ def test_project_title_and_description_limits(db, admin):
         db.create_project("Проект\nс переводом", "Описание", "2026-12-20", [], admin["id"])
 
 
+def test_proofs_approval_attaches_author_and_reject_does_not(db, admin):
+    sokol_id = db.create_person("Сокол", "@sokol")
+    bars_id = db.create_person("Барс", None)
+    sokol_user = db.create_user("sokol", "password123", "@sokol")
+    db.approve_user(sokol_user, admin["id"], mode="existing", person_id=sokol_id)
+    project_id = db.create_project(
+        "Субботник", "Убрали территорию", "2026-12-20", [bars_id], admin["id"]
+    )
+    assert db.count_pending_proofs() == 0
+
+    with pytest.raises(ValidationError):
+        db.create_proof(sokol_id, sokol_user, project_id, "Без фото", [])
+    with pytest.raises(ValidationError):
+        db.create_proof(sokol_id, sokol_user, project_id, "Много", ["p.png"] * 6)
+    with pytest.raises(ValidationError):
+        db.create_proof(sokol_id, sokol_user, project_id, "Путь", ["../secret.png"])
+    with pytest.raises(ValidationError):
+        db.create_proof(sokol_id, sokol_user, 9999, "Нет проекта", ["p.png"])
+    with pytest.raises(ValidationError):
+        db.create_proof(sokol_id, sokol_user, project_id, "я" * 2001, ["p.png"])
+    with pytest.raises(ValidationError):
+        db.create_proof(9999, None, None, "Нет человека", ["p.png"])
+    pending_user = db.create_user("pending", "password123", "@pending")
+    with pytest.raises(ValidationError):
+        db.create_proof(sokol_id, pending_user, None, "Нельзя", ["p.png"])
+    with pytest.raises(ValidationError):
+        db.create_proof(bars_id, sokol_user, None, "Чужой аккаунт", ["p.png"])
+    assert db.list_proofs() == []
+
+    # Самостоятельный пруф без проекта можно одобрить — он никого не прикрепляет.
+    standalone_id = db.create_proof(sokol_id, sokol_user, None, "", ["one.png"])
+    assert db.count_pending_proofs() == 1
+    standalone = db.get_proof(standalone_id)
+    assert standalone["status"] == "pending"
+    assert standalone["project_id"] is None
+    assert standalone["comment"] == ""
+    assert standalone["author_nickname"] == "Сокол"
+    assert standalone["author_telegram_url"] == "https://t.me/sokol"
+    assert standalone["project_title"] is None
+    assert [photo["filename"] for photo in standalone["photos"]] == ["one.png"]
+    result = db.approve_proof(standalone_id, admin["id"])
+    assert result["newly_attached"] is False
+    assert result["proof"]["status"] == "approved"
+    assert result["proof"]["reviewed_by"] == admin["id"]
+    assert result["proof"]["reviewer_username"] == "admin"
+    assert result["proof"]["reviewed_at"] is not None
+    assert db.count_pending_proofs() == 0
+    with pytest.raises(ValidationError):
+        db.approve_proof(standalone_id, admin["id"])
+    with pytest.raises(ValidationError):
+        db.reject_proof(standalone_id, admin["id"])
+
+    # Одобрение пруфа с проектом автоматически прикрепляет автора к проекту.
+    proof_id = db.create_proof(
+        sokol_id, sokol_user, str(project_id), "Фото уборки", ["a.png", "b.gif"]
+    )
+    assert db.count_pending_proofs() == 1
+    before = db.get_project(project_id)
+    assert [p["nickname"] for p in before["participants"]] == ["Барс"]
+    result = db.approve_proof(proof_id, admin["id"])
+    assert result["newly_attached"] is True
+    assert result["proof"]["status"] == "approved"
+    assert result["proof"]["project_id"] == project_id
+    assert result["proof"]["project_title"] == "Субботник"
+    assert result["proof"]["project_deleted"] is False
+    project = db.get_project(project_id)
+    assert [p["nickname"] for p in project["participants"]] == ["Барс", "Сокол"]
+    assert project["updated_at"] is not None
+    revisions = db.list_project_revisions(project_id)
+    assert len(revisions) == 1
+    assert revisions[0]["action"] == "edited"
+    assert revisions[0]["participants"] == ["Барс"]
+    assert revisions[0]["admin_username"] == "admin"
+    assert db.list_projects_for_person(sokol_id)[0]["id"] == project_id
+
+    # Повторное одобрение другого пруфа не дублирует участника и историю.
+    second_id = db.create_proof(
+        sokol_id, sokol_user, project_id, "Ещё пруф", ["c.webp"]
+    )
+    second = db.approve_proof(second_id, admin["id"])
+    assert second["newly_attached"] is False
+    assert [p["nickname"] for p in db.get_project(project_id)["participants"]] == [
+        "Барс",
+        "Сокол",
+    ]
+    assert len(db.list_project_revisions(project_id)) == 1
+
+    # Отклонение не прикрепляет автора, но пруф остаётся в его списке.
+    volk_id = db.create_person("Волк", None)
+    volk_user = db.create_user("volk", "password123", "@volk")
+    db.approve_user(volk_user, admin["id"], mode="existing", person_id=volk_id)
+    rejected_id = db.create_proof(
+        volk_id, volk_user, project_id, "Чужой пруф", ["d.png"]
+    )
+    rejected = db.reject_proof(rejected_id, admin["id"])
+    assert rejected["status"] == "rejected"
+    assert rejected["reviewer_username"] == "admin"
+    assert rejected["reviewed_at"] is not None
+    assert [p["nickname"] for p in db.get_project(project_id)["participants"]] == [
+        "Барс",
+        "Сокол",
+    ]
+    with pytest.raises(ValidationError):
+        db.approve_proof(rejected_id, admin["id"])
+    assert db.list_proofs_for_person(volk_id)[0]["project_title"] == "Субботник"
+
+    all_proofs = db.list_proofs()
+    assert {proof["id"] for proof in all_proofs} == {
+        standalone_id,
+        proof_id,
+        second_id,
+        rejected_id,
+    }
+
+    # Удаление аккаунта не удаляет пруф и его автора.
+    db.delete_user(volk_user)
+    volk_proof = db.get_proof(rejected_id)
+    assert volk_proof is not None
+    assert volk_proof["user_id"] is None
+    assert volk_proof["author_nickname"] == "Волк"
+
+    # Мягкое удаление скрывает пруф из всех списков.
+    db.delete_proof(standalone_id, admin["id"])
+    assert db.get_proof(standalone_id) is None
+    assert all(proof["id"] != standalone_id for proof in db.list_proofs())
+    assert all(
+        proof["id"] != standalone_id for proof in db.list_proofs_for_person(sokol_id)
+    )
+    with pytest.raises(ValidationError):
+        db.delete_proof(standalone_id, admin["id"])
+    with pytest.raises(ValidationError):
+        db.approve_proof(standalone_id, admin["id"])
+
+    # Пруф к удалённому проекту остаётся видимым, но прикрепить автора уже нельзя.
+    pending_project_proof = db.create_proof(
+        sokol_id, sokol_user, project_id, "До удаления", ["e.png"]
+    )
+    assert db.count_pending_proofs() == 1
+    db.delete_project(project_id, admin["id"])
+    listed = {proof["id"]: proof for proof in db.list_proofs()}
+    assert listed[pending_project_proof]["project_deleted"] is True
+    assert listed[pending_project_proof]["project_title"] == "Субботник"
+    with pytest.raises(ValidationError):
+        db.approve_proof(pending_project_proof, admin["id"])
+    assert db.get_proof(pending_project_proof)["status"] == "pending"
+    rejected = db.reject_proof(pending_project_proof, admin["id"])
+    assert rejected["status"] == "rejected"
+    assert len(db.list_project_revisions(project_id)) == 2
+    with pytest.raises(ValidationError):
+        db.create_proof(sokol_id, sokol_user, project_id, "После", ["f.png"])
+
+
 def test_backup_creates_readable_copy(db, admin, tmp_path):
     db.create_person("Сокол", None)
     destination = tmp_path / "backups" / "copy.db"

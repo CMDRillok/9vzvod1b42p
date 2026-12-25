@@ -1172,3 +1172,501 @@ def test_participant_projects_visibility_photos_and_access(app, admin, db):
             response = anon_client.get(path, follow_redirects=False)
             assert response.status_code == 303
             assert response.headers["location"] == "/login"
+
+
+def test_participant_proofs_submission_validation_photos_and_access(app, admin, db):
+    sokol_id = db.create_person("Сокол", "@sokol")
+    bars_id = db.create_person("Барс", None)
+    sokol_user = db.create_user("sokol_acc", "password123", "@sokol_acc")
+    db.approve_user(sokol_user, admin["id"], mode="existing", person_id=sokol_id)
+    bars_user = db.create_user("bars_acc", "password123", "@bars_acc")
+    db.approve_user(bars_user, admin["id"], mode="existing", person_id=bars_id)
+    photos_dir = app.state.proof_photos_dir
+
+    with (
+        TestClient(app) as admin_client,
+        TestClient(app) as user_client,
+        TestClient(app) as other_client,
+        TestClient(app) as pending_client,
+        TestClient(app) as anon_client,
+    ):
+        login(admin_client)
+        login_user(user_client, "sokol_acc", "password123")
+        login_user(other_client, "bars_acc", "password123")
+
+        home = user_client.get("/my")
+        assert home.status_code == 200
+        assert 'href="/proofs"' in home.text
+
+        page = user_client.get("/proofs")
+        assert page.status_code == 200
+        assert "Вы пока не отправляли пруфы" in page.text
+        assert 'href="/proofs/new"' in page.text
+
+        form_page = user_client.get("/proofs/new")
+        assert form_page.status_code == 200
+        assert "Отправить пруф" in form_page.text
+        assert "Без проекта — самостоятельный пруф" in form_page.text
+        assert 'name="photos"' in form_page.text
+        assert "multiple" in form_page.text
+        token = extract_csrf(form_page.text)
+
+        # Без CSRF пруф не создаётся и файл не сохраняется.
+        response = user_client.post(
+            "/proofs/new",
+            data={"comment": "Без токена", "csrf_token": "bad-token"},
+            files=[("photos", ("a.png", PNG_BYTES, "image/png"))],
+        )
+        assert response.status_code == 403
+        assert "Сессия устарела" in response.text
+        assert db.list_proofs() == []
+        assert list(photos_dir.iterdir()) == []
+
+        # Без фотографий пруф не принимается, комментарий остаётся в форме.
+        response = user_client.post(
+            "/proofs/new",
+            data={"csrf_token": token, "comment": "Комментарий остаётся"},
+        )
+        assert response.status_code == 400
+        assert "Прикрепите хотя бы одну фотографию" in response.text
+        assert "Комментарий остаётся" in response.text
+        assert db.list_proofs() == []
+        assert list(photos_dir.iterdir()) == []
+
+        # Браузер может прислать пустую часть файла.
+        response = user_client.post(
+            "/proofs/new",
+            data={"csrf_token": token, "comment": "Пустой файл"},
+            files=[("photos", ("", b"", "application/octet-stream"))],
+        )
+        assert response.status_code == 400
+        assert "Прикрепите хотя бы одну фотографию" in response.text
+        assert list(photos_dir.iterdir()) == []
+
+        # Один неподдерживаемый файл отклоняет всю загрузку.
+        response = user_client.post(
+            "/proofs/new",
+            data={"csrf_token": token, "comment": "Смешанные файлы"},
+            files=[
+                ("photos", ("good.png", PNG_BYTES, "image/png")),
+                ("photos", ("notes.txt", b"not an image", "text/plain")),
+            ],
+        )
+        assert response.status_code == 400
+        assert "JPEG, PNG, WebP или GIF" in response.text
+        assert "Смешанные файлы" in response.text
+        assert db.list_proofs() == []
+        assert list(photos_dir.iterdir()) == []
+
+        response = user_client.post(
+            "/proofs/new",
+            data={"csrf_token": token, "comment": "Пустой файл"},
+            files=[("photos", ("empty.png", b"", "image/png"))],
+        )
+        assert response.status_code == 400
+        assert "Файл фотографии пуст" in response.text
+        assert list(photos_dir.iterdir()) == []
+
+        # Больше пяти фотографий нельзя.
+        response = user_client.post(
+            "/proofs/new",
+            data={"csrf_token": token, "comment": "Слишком много"},
+            files=[
+                ("photos", (f"photo-{index}.png", PNG_BYTES, "image/png"))
+                for index in range(6)
+            ],
+        )
+        assert response.status_code == 400
+        assert "не больше 5 фотографий" in response.text
+        assert "Слишком много" in response.text
+        assert list(photos_dir.iterdir()) == []
+
+        # Слишком большой файл отклоняется до сохранения.
+        big_png = b"\x89PNG\r\n\x1a\n" + b"x" * (5 * 1024 * 1024)
+        response = user_client.post(
+            "/proofs/new",
+            data={"csrf_token": token, "comment": "Большой файл"},
+            files=[("photos", ("big.png", big_png, "image/png"))],
+        )
+        assert response.status_code == 400
+        assert "не больше 5 МБ" in response.text
+        assert list(photos_dir.iterdir()) == []
+
+        # Самостоятельный пруф без проекта: две фотографии и комментарий.
+        response = user_client.post(
+            "/proofs/new",
+            data={
+                "csrf_token": token,
+                "comment": "Сделал стенд для занятий",
+                "project_id": "",
+            },
+            files=[
+                ("photos", ("photo.png", PNG_BYTES, "image/png")),
+                ("photos", ("photo.gif", GIF_BYTES, "image/gif")),
+            ],
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        assert response.headers["location"] == "/proofs"
+
+        proofs = db.list_proofs_for_person(sokol_id)
+        assert len(proofs) == 1
+        proof = proofs[0]
+        assert proof["status"] == "pending"
+        assert proof["project_id"] is None
+        assert proof["comment"] == "Сделал стенд для занятий"
+        assert proof["user_id"] == sokol_user
+        assert [photo["filename"][-4:] for photo in proof["photos"]] == [".png", ".gif"]
+        assert {item.name for item in photos_dir.iterdir()} == {
+            photo["filename"] for photo in proof["photos"]
+        }
+        first_photo = proof["photos"][0]
+        assert (photos_dir / first_photo["filename"]).read_bytes() == PNG_BYTES
+        photo_url = f"/proofs/{proof['id']}/photos/{first_photo['id']}"
+
+        listed = user_client.get("/proofs")
+        assert listed.status_code == 200
+        assert "Пруф отправлен на проверку" in listed.text
+        assert "Сделал стенд для занятий" in listed.text
+        assert "На проверке" in listed.text
+        assert "Без проекта" in listed.text
+        assert f'src="{photo_url}?v={first_photo["filename"]}"' in listed.text
+        assert "Одобрить" not in listed.text
+        assert "Отклонить" not in listed.text
+        assert "Удалить" not in listed.text
+
+        own_photo = user_client.get(photo_url)
+        assert own_photo.status_code == 200
+        assert own_photo.content == PNG_BYTES
+        assert own_photo.headers["content-type"] == "image/png"
+        assert "private" in own_photo.headers["cache-control"]
+        assert own_photo.headers["x-content-type-options"] == "nosniff"
+        assert user_client.get(f"/proofs/{proof['id']}/photos/9999").status_code == 404
+
+        # Другой участник не видит чужой пруф и его фотографию.
+        other_list = other_client.get("/proofs")
+        assert other_list.status_code == 200
+        assert "Сделал стенд для занятий" not in other_list.text
+        assert "Вы пока не отправляли пруфы" in other_list.text
+        assert other_client.get(photo_url).status_code == 404
+
+        # Администратор видит все пруфы, автора и кнопки решения.
+        admin_page = admin_client.get("/proofs")
+        assert admin_page.status_code == 200
+        assert "Сделал стенд для занятий" in admin_page.text
+        assert "Сокол" in admin_page.text
+        assert f'href="/people/{sokol_id}"' in admin_page.text
+        assert "На проверке" in admin_page.text
+        assert "Одобрить" in admin_page.text
+        assert "Отклонить" in admin_page.text
+        assert "Удалить" in admin_page.text
+        assert 'title="Пруфов ожидают проверки">1</span>' in admin_page.text
+        assert admin_client.get(photo_url).content == PNG_BYTES
+
+        # Заявка на подтверждении не отправляет и не видит пруфы.
+        register_user(pending_client, "pending_acc", "password123", "@pending_acc")
+        pending_page = pending_client.get("/proofs")
+        assert pending_page.status_code == 200
+        assert "после подтверждения заявки" in pending_page.text
+        assert "Сделал стенд для занятий" not in pending_page.text
+        pending_token = extract_csrf(pending_page.text)
+        response = pending_client.post(
+            "/proofs/new",
+            data={"csrf_token": pending_token, "comment": "Нельзя"},
+            files=[("photos", ("x.png", PNG_BYTES, "image/png"))],
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        assert response.headers["location"] == "/proofs"
+        assert len(db.list_proofs()) == 1
+        assert len(list(photos_dir.iterdir())) == 2
+        pending_new = pending_client.get("/proofs/new", follow_redirects=True)
+        assert "после подтверждения заявки" in pending_new.text
+
+        # Без входа пруфы и фотографии недоступны.
+        for path, expected in (
+            ("/proofs", "/login"),
+            ("/proofs/new", "/account/login"),
+            (photo_url, "/login"),
+        ):
+            response = anon_client.get(path, follow_redirects=False)
+            assert response.status_code == 303
+            assert response.headers["location"] == expected
+
+
+def test_proof_to_project_moderation_attaches_participant(app, admin, db):
+    sokol_id = db.create_person("Сокол", "@sokol")
+    bars_id = db.create_person("Барс", None)
+    volk_id = db.create_person("Волк", "@volk")
+    sokol_user = db.create_user("sokol_acc", "password123", "@sokol_acc")
+    db.approve_user(sokol_user, admin["id"], mode="existing", person_id=sokol_id)
+    volk_user = db.create_user("volk_acc", "password123", "@volk_acc")
+    db.approve_user(volk_user, admin["id"], mode="existing", person_id=volk_id)
+    project_id = db.create_project(
+        "Субботник", "Убрали территорию", TODAY, [bars_id], admin["id"]
+    )
+    other_id = db.create_project(
+        "Чужой проект", "Секретное описание", TODAY, [volk_id], admin["id"]
+    )
+
+    with (
+        TestClient(app) as admin_client,
+        TestClient(app) as user_client,
+        TestClient(app) as volk_client,
+    ):
+        login(admin_client)
+        login_user(user_client, "sokol_acc", "password123")
+        login_user(volk_client, "volk_acc", "password123")
+
+        # До одобрения пруфа участник ещё не прикреплён к проекту.
+        assert user_client.get(f"/projects/{project_id}").status_code == 404
+        form = user_client.get(f"/proofs/new?project_id={project_id}")
+        assert form.status_code == 200
+        assert f'<option value="{project_id}" selected>' in form.text
+        assert "Чужой проект" in form.text  # в списке выбора видны только названия
+        assert "Секретное описание" not in form.text
+        assert "Без проекта — самостоятельный пруф" in form.text
+        bad_form = user_client.get("/proofs/new?project_id=9999")
+        assert bad_form.status_code == 200
+        assert 'value="9999"' not in bad_form.text
+        token = extract_csrf(form.text)
+
+        response = user_client.post(
+            "/proofs/new",
+            data={
+                "csrf_token": token,
+                "comment": "Фото с субботника",
+                "project_id": str(project_id),
+            },
+            files=[("photos", ("work.png", PNG_BYTES, "image/png"))],
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        assert response.headers["location"] == "/proofs"
+
+        proof = db.list_proofs_for_person(sokol_id)[0]
+        assert proof["status"] == "pending"
+        assert proof["project_id"] == project_id
+        assert proof["project_title"] == "Субботник"
+        photo_url = f"/proofs/{proof['id']}/photos/{proof['photos'][0]['id']}"
+        assert [p["nickname"] for p in db.get_project(project_id)["participants"]] == [
+            "Барс"
+        ]
+        assert db.list_projects_for_person(sokol_id) == []
+        my_page = user_client.get("/my")
+        assert "Пруф отправлен на проверку" in my_page.text
+        assert "Субботник" not in my_page.text
+        assert user_client.get(f"/projects/{project_id}").status_code == 404
+
+        listed = user_client.get("/proofs")
+        assert listed.status_code == 200
+        assert "На проверке" in listed.text
+        assert "К проекту: Субботник" in listed.text
+        assert "Фото с субботника" in listed.text
+        assert "Одобрить" not in listed.text
+        assert "Отклонить" not in listed.text
+        assert "Удалить" not in listed.text
+
+        admin_page = admin_client.get("/proofs")
+        assert admin_page.status_code == 200
+        assert "Проект: Субботник" in admin_page.text
+        assert "Фото с субботника" in admin_page.text
+        assert "Сокол" in admin_page.text
+        assert f'href="/people/{sokol_id}"' in admin_page.text
+        assert 'data-confirm="Одобрить пруф? Участник «Сокол» будет прикреплён к проекту «Субботник».' in admin_page.text
+        admin_token = extract_csrf(admin_page.text)
+        assert admin_client.get(photo_url).content == PNG_BYTES
+
+        # Без CSRF и без прав администратора одобрить пруф нельзя.
+        response = admin_client.post(
+            f"/proofs/{proof['id']}/approve",
+            data={"csrf_token": "bad-token"},
+            follow_redirects=False,
+        )
+        assert response.status_code == 403
+        assert db.get_proof(proof["id"])["status"] == "pending"
+        response = user_client.post(
+            f"/proofs/{proof['id']}/approve",
+            data={"csrf_token": token},
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        assert response.headers["location"] == "/login"
+        assert db.get_proof(proof["id"])["status"] == "pending"
+
+        # Одобрение прикрепляет автора к проекту и сохраняет старую версию.
+        response = admin_client.post(
+            f"/proofs/{proof['id']}/approve",
+            data={"csrf_token": admin_token},
+            follow_redirects=True,
+        )
+        assert response.status_code == 200
+        assert "Пруф одобрен. Участник «Сокол» прикреплён к проекту «Субботник»." in response.text
+        assert "Одобрен" in response.text
+        updated = db.get_proof(proof["id"])
+        assert updated["status"] == "approved"
+        assert updated["reviewer_username"] == "admin"
+        assert updated["reviewed_at"] is not None
+        assert [p["nickname"] for p in db.get_project(project_id)["participants"]] == [
+            "Барс",
+            "Сокол",
+        ]
+        revisions = db.list_project_revisions(project_id)
+        assert len(revisions) == 1
+        assert revisions[0]["action"] == "edited"
+        assert revisions[0]["participants"] == ["Барс"]
+        assert revisions[0]["admin_username"] == "admin"
+
+        # После одобрения проект появляется у участника.
+        listed = user_client.get("/proofs")
+        assert "Одобрен" in listed.text
+        assert "Одобрить" not in listed.text
+        assert "Субботник" in user_client.get("/my").text
+        projects_page = user_client.get("/projects")
+        assert "Субботник" in projects_page.text
+        assert "Чужой проект" not in projects_page.text
+        detail = user_client.get(f"/projects/{project_id}")
+        assert detail.status_code == 200
+        assert "Убрали территорию" in detail.text
+        assert "Сокол" in detail.text
+        assert "Барс" in detail.text
+        assert "Отправить пруф" in detail.text
+        assert f'href="/proofs/new?project_id={project_id}"' in detail.text
+
+        # Чужой проект и чужой пруф по-прежнему не видны другому участнику.
+        assert volk_client.get(f"/projects/{project_id}").status_code == 404
+        assert "Фото с субботника" not in volk_client.get("/proofs").text
+        assert volk_client.get(photo_url).status_code == 404
+
+        # Повторное решение по уже одобренному пруфу отклоняется.
+        for action in ("approve", "reject"):
+            response = admin_client.post(
+                f"/proofs/{proof['id']}/{action}",
+                data={"csrf_token": admin_token},
+                follow_redirects=True,
+            )
+            assert "Решение по этому пруфу уже принято." in response.text
+        assert len(db.list_project_revisions(project_id)) == 1
+
+        # Второй пруф к тому же проекту можно отклонить — состав не меняется.
+        response = user_client.post(
+            "/proofs/new",
+            data={
+                "csrf_token": token,
+                "comment": "Второй пруф",
+                "project_id": str(project_id),
+            },
+            files=[("photos", ("second.png", PNG_BYTES, "image/png"))],
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        proof2 = max(db.list_proofs_for_person(sokol_id), key=lambda p: p["id"])
+        assert proof2["id"] != proof["id"]
+        admin_token = extract_csrf(admin_client.get("/proofs").text)
+        response = admin_client.post(
+            f"/proofs/{proof2['id']}/reject",
+            data={"csrf_token": admin_token},
+            follow_redirects=True,
+        )
+        assert response.status_code == 200
+        assert "Пруф отклонён. Участник не прикреплён к проекту." in response.text
+        assert "Отклонён" in response.text
+        assert db.get_proof(proof2["id"])["status"] == "rejected"
+        assert [p["nickname"] for p in db.get_project(project_id)["participants"]] == [
+            "Барс",
+            "Сокол",
+        ]
+        assert len(db.list_project_revisions(project_id)) == 1
+        user_listed = user_client.get("/proofs")
+        assert "Второй пруф" in user_listed.text
+        assert "Отклонён" in user_listed.text
+        assert "Удалить" not in user_listed.text
+
+        # Мягкое удаление скрывает пруф и закрывает его фотографии.
+        photo2_url = f"/proofs/{proof2['id']}/photos/{proof2['photos'][0]['id']}"
+        admin_token = extract_csrf(admin_client.get("/proofs").text)
+        response = admin_client.post(
+            f"/proofs/{proof2['id']}/delete",
+            data={"csrf_token": admin_token},
+            follow_redirects=True,
+        )
+        assert response.status_code == 200
+        assert "Пруф удалён." in response.text
+        assert "Второй пруф" not in response.text
+        assert "Фото с субботника" in response.text
+        assert db.get_proof(proof2["id"]) is None
+        assert admin_client.get(photo2_url).status_code == 404
+        assert user_client.get(photo2_url).status_code == 404
+        assert "Второй пруф" not in user_client.get("/proofs").text
+        response = admin_client.post(
+            f"/proofs/{proof2['id']}/delete",
+            data={"csrf_token": admin_token},
+            follow_redirects=True,
+        )
+        assert "Пруф не найден или уже удалён." in response.text
+
+        # Самостоятельный пруф (например, о выполнении приказа) одобряется без проекта.
+        response = user_client.post(
+            "/proofs/new",
+            data={
+                "csrf_token": token,
+                "comment": "Выполнил приказ",
+                "project_id": "",
+            },
+            files=[("photos", ("order.png", PNG_BYTES, "image/png"))],
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        standalone = max(db.list_proofs_for_person(sokol_id), key=lambda p: p["id"])
+        assert standalone["project_id"] is None
+        admin_token = extract_csrf(admin_client.get("/proofs").text)
+        response = admin_client.post(
+            f"/proofs/{standalone['id']}/approve",
+            data={"csrf_token": admin_token},
+            follow_redirects=True,
+        )
+        assert response.status_code == 200
+        assert "Пруф одобрен. Он остался самостоятельным (без проекта)." in response.text
+        assert db.get_proof(standalone["id"])["status"] == "approved"
+
+        # Пруф к удалённому проекту остаётся, но одобрить привязку уже нельзя.
+        response = user_client.post(
+            "/proofs/new",
+            data={
+                "csrf_token": token,
+                "comment": "Пруф к чужому проекту",
+                "project_id": str(other_id),
+            },
+            files=[("photos", ("other.png", PNG_BYTES, "image/png"))],
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        deleted_project_proof = max(
+            db.list_proofs_for_person(sokol_id), key=lambda p: p["id"]
+        )
+        admin_token = extract_csrf(admin_client.get("/proofs").text)
+        response = admin_client.post(
+            f"/projects/{other_id}/delete",
+            data={"csrf_token": admin_token},
+            follow_redirects=True,
+        )
+        assert "Проект удалён" in response.text
+        admin_page = admin_client.get("/proofs")
+        assert "проект удалён" in admin_page.text
+        assert "Проект удалён — одобрить с привязкой нельзя." in admin_page.text
+        assert "disabled" in admin_page.text
+        response = admin_client.post(
+            f"/proofs/{deleted_project_proof['id']}/approve",
+            data={"csrf_token": admin_token},
+            follow_redirects=True,
+        )
+        assert "Проект уже удалён" in response.text
+        assert db.get_proof(deleted_project_proof["id"])["status"] == "pending"
+        admin_token = extract_csrf(response.text)
+        response = admin_client.post(
+            f"/proofs/{deleted_project_proof['id']}/reject",
+            data={"csrf_token": admin_token},
+            follow_redirects=True,
+        )
+        assert "Пруф отклонён" in response.text
+        assert db.get_proof(deleted_project_proof["id"])["status"] == "rejected"

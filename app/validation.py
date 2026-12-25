@@ -10,6 +10,9 @@ MAX_ENTRY_TEXT_LENGTH = 2000
 MAX_PROJECT_TITLE_LENGTH = 120
 MAX_PROJECT_DESCRIPTION_LENGTH = 4000
 MAX_PROJECT_PHOTO_BYTES = 5 * 1024 * 1024
+MAX_PROOF_PHOTOS = 5
+MAX_PROOF_PHOTO_BYTES = 5 * 1024 * 1024
+MAX_PROOF_COMMENT_LENGTH = 2000
 MAX_TELEGRAM_URL_LENGTH = 255
 MAX_ADMIN_USERNAME_LENGTH = 32
 MIN_PASSWORD_LENGTH = 8
@@ -202,7 +205,16 @@ def parse_project_date(value: str, *, today: date | None = None) -> str:
     return parsed.isoformat()
 
 
-def detect_project_photo_extension(data: bytes) -> str:
+def validate_proof_comment(value: str) -> str:
+    comment = (value or "").strip()
+    if len(comment) > MAX_PROOF_COMMENT_LENGTH:
+        raise ValidationError(
+            f"Комментарий к пруфу не должен быть длиннее {MAX_PROOF_COMMENT_LENGTH} символов."
+        )
+    return comment
+
+
+def detect_image_extension(data: bytes) -> str:
     """Проверяет сигнатуру изображения и возвращает безопасное расширение файла."""
     if data.startswith(b"\xff\xd8\xff"):
         return ".jpg"

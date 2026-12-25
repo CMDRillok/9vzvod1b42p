@@ -1,0 +1,80 @@
+<div class="proofs-list">
+  {% for proof in proofs %}
+  <article class="proof-card" id="proof-{{ proof.id }}">
+    <div class="proof-card__body">
+      <header class="proof-card__head">
+        <div class="proof-card__badges">
+          {% if proof.status == 'pending' %}
+            <span class="badge badge--warning">На проверке</span>
+          {% elif proof.status == 'approved' %}
+            <span class="badge badge--ok">Одобрен</span>
+          {% else %}
+            <span class="badge badge--minus">Отклонён</span>
+          {% endif %}
+          {% if proof.project_id %}
+            <span class="badge badge--category">{% if can_manage %}Проект:{% else %}К проекту:{% endif %} {{ proof.project_title or 'удалён' }}</span>
+            {% if proof.project_deleted %}<span class="badge badge--muted">проект удалён</span>{% endif %}
+          {% else %}
+            <span class="badge badge--category">Без проекта</span>
+          {% endif %}
+        </div>
+        <time class="proof-card__date" datetime="{{ proof.created_at }}">{{ proof.created_at|datetime_ru }}</time>
+      </header>
+
+      {% if can_manage %}
+      <div class="proof-card__author">
+        <span class="avatar">{{ proof.author_nickname[:1]|upper }}</span>
+        <div>
+          <a href="/people/{{ proof.person_id }}"><strong>{{ proof.author_nickname }}</strong></a>
+          {% if proof.author_telegram_url %}
+            <a class="tg-link" href="{{ proof.author_telegram_url }}" target="_blank" rel="noopener noreferrer">{{ proof.author_telegram_url|replace('https://', '') }}</a>
+          {% endif %}
+        </div>
+      </div>
+      {% endif %}
+
+      {% if proof.comment %}
+      <p class="proof-card__comment">{{ proof.comment }}</p>
+      {% endif %}
+
+      {% if proof.photos %}
+      <div class="proof-photos{% if proof.photos|length == 1 %} proof-photos--single{% endif %}">
+        {% for photo in proof.photos %}
+        <a class="proof-photo" href="/proofs/{{ proof.id }}/photos/{{ photo.id }}" target="_blank" rel="noopener" aria-label="Открыть фотографию {{ loop.index }} к пруфу">
+          <img src="/proofs/{{ proof.id }}/photos/{{ photo.id }}?v={{ photo.filename }}" alt="Фотография {{ loop.index }} к пруфу{% if can_manage %} участника {{ proof.author_nickname }}{% endif %}" loading="lazy">
+        </a>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      {% if proof.reviewed_at %}
+      <footer class="proof-card__meta">
+        <span>Рассмотрел(а) {{ proof.reviewer_username or 'администратор' }} · {{ proof.reviewed_at|datetime_ru }}</span>
+      </footer>
+      {% endif %}
+
+      {% if can_manage %}
+      <div class="proof-card__actions">
+        {% if proof.status == 'pending' %}
+        <form method="post" action="/proofs/{{ proof.id }}/approve" {% if proof.project_id and not proof.project_deleted %}data-confirm="Одобрить пруф? Участник «{{ proof.author_nickname }}» будет прикреплён к проекту «{{ proof.project_title }}»."{% endif %}>
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="btn btn--primary btn--small" type="submit" {% if proof.project_id and proof.project_deleted %}disabled title="Проект удалён — одобрить пруф с привязкой нельзя"{% endif %}>Одобрить</button>
+        </form>
+        <form method="post" action="/proofs/{{ proof.id }}/reject" data-confirm="Отклонить пруф? Участник не будет прикреплён к проекту.">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="btn btn--ghost btn--small" type="submit">Отклонить</button>
+        </form>
+        {% endif %}
+        <form method="post" action="/proofs/{{ proof.id }}/delete" data-confirm="Удалить пруф? Он исчезнет из списков, но останется в базе.">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="btn btn--ghost btn--danger btn--small" type="submit">Удалить</button>
+        </form>
+        {% if proof.status == 'pending' and proof.project_id and proof.project_deleted %}
+        <span class="hint">Проект удалён — одобрить с привязкой нельзя.</span>
+        {% endif %}
+      </div>
+      {% endif %}
+    </div>
+  </article>
+  {% endfor %}
+</div>

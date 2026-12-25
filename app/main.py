@@ -15,8 +15,10 @@ from .db import Database
 from .security import new_csrf_token
 from .validation import (
     MAX_PROJECT_PHOTO_BYTES,
+    MAX_PROOF_PHOTO_BYTES,
+    MAX_PROOF_PHOTOS,
     ValidationError,
-    detect_project_photo_extension,
+    detect_image_extension,
     format_date_ru,
     sign_label,
 )
@@ -24,7 +26,7 @@ from .validation import (
 APP_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = APP_DIR / "templates"
 STATIC_DIR = APP_DIR / "static"
-PROJECT_PHOTO_TYPES = {
+IMAGE_MEDIA_TYPES = {
     ".jpg": "image/jpeg",
     ".png": "image/png",
     ".gif": "image/gif",
@@ -58,6 +60,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     db.initialize()
     project_photos_dir = settings.db_path.parent / "project_photos"
     project_photos_dir.mkdir(parents=True, exist_ok=True)
+    proof_photos_dir = settings.db_path.parent / "proof_photos"
+    proof_photos_dir.mkdir(parents=True, exist_ok=True)
 
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
     templates.env.filters["date_ru"] = format_date_ru
@@ -73,6 +77,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.db = db
     app.state.project_photos_dir = project_photos_dir
+    app.state.proof_photos_dir = proof_photos_dir
 
     app.add_middleware(
         SessionMiddleware,
@@ -184,6 +189,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "user": user_view,
             "auth_page": False,
             "pending_users_count": db.count_pending_users() if admin_view else 0,
+            "pending_proofs_count": db.count_pending_proofs() if admin_view else 0,
             "csrf_token": get_csrf_token(request),
             "flashes": request.session.pop("flashes", []),
             "current_path": request.url.path,
@@ -320,12 +326,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise ValidationError(
                 f"Фотография больше {limit_mb} МБ. Выберите файл поменьше."
             )
-        extension = detect_project_photo_extension(data)
+        extension = detect_image_extension(data)
         return data, extension
 
-    def save_project_photo(data: bytes, extension: str) -> str:
+    def save_image(directory: Path, data: bytes, extension: str) -> str:
         filename = f"{secrets.token_hex(16)}{extension}"
-        target = project_photos_dir / filename
+        target = directory / filename
         try:
             target.write_bytes(data)
         except OSError as exc:
@@ -335,12 +341,94 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ) from exc
         return filename
 
-    def delete_project_photo(filename: str | None) -> None:
+    def save_project_photo(data: bytes, extension: str) -> str:
+        return save_image(project_photos_dir, data, extension)
+
+    def delete_photo(directory: Path, filename: str | None) -> None:
         if not filename or Path(filename).name != filename:
             return
-        (project_photos_dir / filename).unlink(missing_ok=True)
+        (directory / filename).unlink(missing_ok=True)
 
-    def resolve_project_access(
+    def delete_project_photo(filename: str | None) -> None:
+        delete_photo(project_photos_dir, filename)
+
+    def delete_proof_photo(filename: str | None) -> None:
+        delete_photo(proof_photos_dir, filename)
+
+    async def read_proof_photos(
+        photos: list[UploadFile | str] | None,
+    ) -> list[tuple[bytes, str]]:
+        uploads = list(photos or [])
+        files: list[tuple[bytes, str]] = []
+        try:
+            named: list[UploadFile] = []
+            for upload in uploads:
+                if isinstance(upload, str):
+                    # Браузер присылает пустое поле файла как строку с filename="".
+                    if not upload.strip():
+                        continue
+                    raise ValidationError("Прикрепите фотографию файлом.")
+                if upload is not None and (upload.filename or "").strip():
+                    named.append(upload)
+            if len(named) > MAX_PROOF_PHOTOS:
+                raise ValidationError(
+                    f"К пруфу можно прикрепить не больше {MAX_PROOF_PHOTOS} фотографий."
+                )
+            for upload in named:
+                data = await upload.read(MAX_PROOF_PHOTO_BYTES + 1)
+                if not data:
+                    raise ValidationError("Файл фотографии пуст.")
+                if len(data) > MAX_PROOF_PHOTO_BYTES:
+                    limit_mb = MAX_PROOF_PHOTO_BYTES // (1024 * 1024)
+                    raise ValidationError(
+                        f"Каждая фотография должна быть не больше {limit_mb} МБ."
+                    )
+                files.append((data, detect_image_extension(data)))
+        finally:
+            for upload in uploads:
+                if isinstance(upload, UploadFile):
+                    try:
+                        await upload.close()
+                    except Exception:
+                        pass
+        if not files:
+            raise ValidationError("Прикрепите хотя бы одну фотографию.")
+        return files
+
+    def save_proof_photo(data: bytes, extension: str) -> str:
+        return save_image(proof_photos_dir, data, extension)
+
+    def normalize_selected_project_id(
+        value: str, projects: list[dict[str, Any]]
+    ) -> str:
+        raw = (value or "").strip()
+        if not raw:
+            return ""
+        try:
+            candidate = int(raw)
+        except ValueError:
+            return ""
+        if candidate <= 0 or not any(int(project["id"]) == candidate for project in projects):
+            return ""
+        return str(candidate)
+
+    def proof_form_context(
+        *,
+        projects: list[dict[str, Any]],
+        selected_project_id: str = "",
+        comment: str = "",
+        errors: list[str] | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "projects": projects,
+            "selected_project_id": normalize_selected_project_id(
+                selected_project_id, projects
+            ),
+            "comment": comment,
+            "errors": errors or [],
+        }
+
+    def resolve_viewer(
         request: Request,
     ) -> tuple[str, dict[str, Any] | None, dict[str, Any] | None]:
         admin = get_session_admin(request)
@@ -781,7 +869,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/projects/{project_id}")
     def project_page(request: Request, project_id: int):
-        viewer_role, admin, user = resolve_project_access(request)
+        viewer_role, admin, user = resolve_viewer(request)
         project = db.get_project(project_id)
         if project is None:
             raise HTTPException(status_code=404)
@@ -808,7 +896,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/projects/{project_id}/photo")
     def project_photo(request: Request, project_id: int):
-        viewer_role, admin, user = resolve_project_access(request)
+        viewer_role, admin, user = resolve_viewer(request)
         project = db.get_project(project_id)
         if project is None:
             raise HTTPException(status_code=404)
@@ -825,12 +913,210 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         path = project_photos_dir / filename
         if not path.is_file():
             raise HTTPException(status_code=404)
-        media_type = PROJECT_PHOTO_TYPES.get(path.suffix.lower(), "application/octet-stream")
+        media_type = IMAGE_MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream")
         return FileResponse(
             path,
             media_type=media_type,
             headers={"Cache-Control": "private, no-cache"},
         )
+
+    # -------------------------------------------------------------------- proofs
+
+    @app.get("/proofs")
+    def proofs_page(request: Request):
+        viewer_role, admin, user = resolve_viewer(request)
+        can_manage = viewer_role == "admin"
+        pending = user is not None and (
+            user["status"] != "active" or user["person_id"] is None
+        )
+        if can_manage:
+            proofs = db.list_proofs()
+        elif pending:
+            proofs = []
+        else:
+            assert user is not None
+            proofs = db.list_proofs_for_person(int(user["person_id"]))
+        return render(
+            request,
+            "proofs.html",
+            {
+                "proofs": proofs,
+                "viewer_role": viewer_role,
+                "can_manage": can_manage,
+                "pending": pending,
+            },
+        )
+
+    @app.get("/proofs/new")
+    def proof_new_page(request: Request, user: UserDep, project_id: str = ""):
+        if user["status"] != "active" or user["person_id"] is None:
+            add_flash(
+                request,
+                "Пруф можно отправить после подтверждения заявки администратором.",
+                "info",
+            )
+            return RedirectResponse("/proofs", status_code=303)
+        projects = db.list_projects()
+        return render(
+            request,
+            "proof_form.html",
+            proof_form_context(
+                projects=projects,
+                selected_project_id=project_id,
+            ),
+        )
+
+    @app.post("/proofs/new")
+    async def proof_new_submit(
+        request: Request,
+        user: UserDep,
+        comment: str = Form(""),
+        project_id: str = Form(""),
+        photos: list[UploadFile | str] | None = File(None),
+        csrf_token: str = Form(""),
+    ):
+        require_csrf(request, csrf_token)
+        if user["status"] != "active" or user["person_id"] is None:
+            add_flash(
+                request,
+                "Пруф можно отправить после подтверждения заявки администратором.",
+                "info",
+            )
+            return RedirectResponse("/proofs", status_code=303)
+        projects = db.list_projects()
+        saved_photos: list[str] = []
+        try:
+            uploads = await read_proof_photos(photos)
+            for data, extension in uploads:
+                saved_photos.append(save_proof_photo(data, extension))
+            db.create_proof(
+                int(user["person_id"]),
+                int(user["id"]),
+                project_id,
+                comment,
+                saved_photos,
+            )
+        except ValidationError as exc:
+            for filename in saved_photos:
+                delete_proof_photo(filename)
+            return render(
+                request,
+                "proof_form.html",
+                proof_form_context(
+                    projects=projects,
+                    selected_project_id=project_id,
+                    comment=comment,
+                    errors=[str(exc)],
+                ),
+                status_code=400,
+            )
+        except BaseException:
+            for filename in saved_photos:
+                delete_proof_photo(filename)
+            raise
+        add_flash(request, "Пруф отправлен на проверку.")
+        return RedirectResponse("/proofs", status_code=303)
+
+    @app.get("/proofs/{proof_id}/photos/{photo_id}")
+    def proof_photo(request: Request, proof_id: int, photo_id: int):
+        viewer_role, admin, user = resolve_viewer(request)
+        proof = db.get_proof(proof_id)
+        if proof is None:
+            raise HTTPException(status_code=404)
+        if viewer_role == "user":
+            assert user is not None
+            if (
+                user["status"] != "active"
+                or user["person_id"] is None
+                or int(user["person_id"]) != int(proof["person_id"])
+            ):
+                raise HTTPException(status_code=404)
+        photo = next(
+            (item for item in proof["photos"] if item["id"] == photo_id), None
+        )
+        if photo is None:
+            raise HTTPException(status_code=404)
+        filename = photo["filename"]
+        if Path(filename).name != filename:
+            raise HTTPException(status_code=404)
+        path = proof_photos_dir / filename
+        if not path.is_file():
+            raise HTTPException(status_code=404)
+        media_type = IMAGE_MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream")
+        return FileResponse(
+            path,
+            media_type=media_type,
+            headers={"Cache-Control": "private, no-cache"},
+        )
+
+    @app.post("/proofs/{proof_id}/approve")
+    def proof_approve_submit(
+        request: Request,
+        proof_id: int,
+        admin: AdminDep,
+        csrf_token: str = Form(""),
+    ):
+        require_csrf(request, csrf_token)
+        try:
+            result = db.approve_proof(proof_id, admin["id"])
+        except ValidationError as exc:
+            add_flash(request, str(exc), "error")
+        else:
+            proof = result["proof"]
+            if proof["project_id"] is None:
+                add_flash(request, "Пруф одобрен. Он остался самостоятельным (без проекта).")
+            elif result["newly_attached"]:
+                add_flash(
+                    request,
+                    f"Пруф одобрен. Участник «{proof['author_nickname']}» прикреплён "
+                    f"к проекту «{proof['project_title']}».",
+                )
+            else:
+                add_flash(
+                    request,
+                    f"Пруф одобрен. Участник «{proof['author_nickname']}» уже был "
+                    f"прикреплён к проекту «{proof['project_title']}».",
+                )
+        return RedirectResponse("/proofs", status_code=303)
+
+    @app.post("/proofs/{proof_id}/reject")
+    def proof_reject_submit(
+        request: Request,
+        proof_id: int,
+        admin: AdminDep,
+        csrf_token: str = Form(""),
+    ):
+        require_csrf(request, csrf_token)
+        try:
+            proof = db.reject_proof(proof_id, admin["id"])
+        except ValidationError as exc:
+            add_flash(request, str(exc), "error")
+        else:
+            if proof["project_id"] is not None:
+                add_flash(
+                    request,
+                    "Пруф отклонён. Участник не прикреплён к проекту.",
+                    "warning",
+                )
+            else:
+                add_flash(request, "Пруф отклонён.", "warning")
+        return RedirectResponse("/proofs", status_code=303)
+
+    @app.post("/proofs/{proof_id}/delete")
+    def proof_delete_submit(
+        request: Request,
+        proof_id: int,
+        admin: AdminDep,
+        csrf_token: str = Form(""),
+    ):
+        require_csrf(request, csrf_token)
+        try:
+            db.delete_proof(proof_id, admin["id"])
+        except ValidationError as exc:
+            add_flash(request, str(exc), "error")
+        else:
+            add_flash(request, "Пруф удалён.", "warning")
+        return RedirectResponse("/proofs", status_code=303)
 
     # -------------------------------------------------------------------- people
 

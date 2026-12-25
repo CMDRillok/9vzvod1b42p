@@ -8,6 +8,27 @@ from tests.conftest import extract_csrf, get_csrf, login, login_user, register_u
 
 TODAY = date.today().isoformat()
 TOMORROW = (date.today() + timedelta(days=1)).isoformat()
+PNG_BYTES = b"\x89PNG\r\n\x1a\nproject-photo-png"
+GIF_BYTES = b"GIF89a project-photo-gif"
+
+
+def project_data(
+    token: str,
+    *,
+    title: str,
+    description: str,
+    event_date: str = TODAY,
+    person_ids: list[str] | None = None,
+) -> dict[str, object]:
+    data: dict[str, object] = {
+        "title": title,
+        "description": description,
+        "event_date": event_date,
+        "csrf_token": token,
+    }
+    if person_ids:
+        data["person_ids"] = person_ids
+    return data
 
 
 def csrf(client: TestClient, path: str = "/people") -> str:
@@ -773,3 +794,381 @@ def test_not_found_page(logged_client: TestClient):
     response = client.get("/no-such-page")
     assert response.status_code == 404
     assert "Ничего не найдено" in response.text
+
+
+def test_admin_projects_with_photo_edit_history_and_delete(
+    logged_client: TestClient, db, admin, app
+):
+    client = logged_client
+    sokol_id = db.create_person("Сокол", "@sokol")
+    bars_id = db.create_person("Барс", None)
+    photos_dir = app.state.project_photos_dir
+
+    people_page = client.get("/people")
+    assert 'href="/projects"' in people_page.text
+
+    projects_page = client.get("/projects")
+    assert projects_page.status_code == 200
+    assert "Проектов пока нет" in projects_page.text
+
+    new_page = client.get("/projects/new")
+    assert new_page.status_code == 200
+    assert "Новый проект" in new_page.text
+    assert "Сокол" in new_page.text
+    assert "Барс" in new_page.text
+    token = extract_csrf(new_page.text)
+
+    # Без CSRF создать проект нельзя.
+    response = client.post(
+        "/projects/new",
+        data=project_data("bad-token", title="Нельзя", description="Описание"),
+    )
+    assert response.status_code == 403
+    assert db.list_projects() == []
+
+    # Неподдерживаемый файл не сохраняется.
+    response = client.post(
+        "/projects/new",
+        data=project_data(
+            token,
+            title="Проект с файлом",
+            description="Описание для проверки",
+            person_ids=[str(sokol_id)],
+        ),
+        files={"photo": ("notes.txt", b"not an image", "text/plain")},
+    )
+    assert response.status_code == 400
+    assert "JPEG, PNG, WebP или GIF" in response.text
+    assert 'value="Проект с файлом"' in response.text
+    assert "Описание для проверки" in response.text
+    assert list(photos_dir.iterdir()) == []
+
+    # Пустой файл отклоняется.
+    response = client.post(
+        "/projects/new",
+        data=project_data(token, title="Пустое фото", description="Описание"),
+        files={"photo": ("empty.png", b"", "image/png")},
+    )
+    assert response.status_code == 400
+    assert "Файл фотографии пуст" in response.text
+    assert list(photos_dir.iterdir()) == []
+
+    # Ошибка валидации после загрузки фото не оставляет файл-сироту.
+    response = client.post(
+        "/projects/new",
+        data=project_data(
+            token,
+            title="   ",
+            description="Описание остаётся в форме",
+            person_ids=[str(sokol_id)],
+        ),
+        files={"photo": ("project.png", PNG_BYTES, "image/png")},
+    )
+    assert response.status_code == 400
+    assert "Укажите название проекта" in response.text
+    assert "Описание остаётся в форме" in response.text
+    assert list(photos_dir.iterdir()) == []
+    assert db.list_projects() == []
+
+    # Создание проекта с фотографией и двумя участниками.
+    response = client.post(
+        "/projects/new",
+        data=project_data(
+            token,
+            title="Субботник на полигоне",
+            description="Собрали мусор и покрасили ограждение.",
+            person_ids=[str(sokol_id), str(bars_id)],
+        ),
+        files={"photo": ("project.png", PNG_BYTES, "image/png")},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == "/projects/1"
+
+    project = db.get_project(1)
+    assert project is not None
+    old_photo = project["photo_filename"]
+    assert old_photo and old_photo.endswith(".png")
+    old_photo_path = photos_dir / old_photo
+    assert old_photo_path.read_bytes() == PNG_BYTES
+    assert [p["nickname"] for p in project["participants"]] == ["Барс", "Сокол"]
+
+    detail = client.get("/projects/1")
+    assert detail.status_code == 200
+    assert "Субботник на полигоне" in detail.text
+    assert "Собрали мусор и покрасили ограждение." in detail.text
+    assert "Кто работал" in detail.text
+    assert "Сокол" in detail.text
+    assert "Барс" in detail.text
+    assert f'href="/people/{sokol_id}"' in detail.text
+    assert f'src="/projects/1/photo?v={old_photo}"' in detail.text
+    assert "Редактировать" in detail.text
+    assert "Удалить проект" in detail.text
+    assert "История изменений" in detail.text
+    assert "Создал(а) admin" in detail.text
+
+    photo_response = client.get("/projects/1/photo")
+    assert photo_response.status_code == 200
+    assert photo_response.content == PNG_BYTES
+    assert photo_response.headers["content-type"] == "image/png"
+    assert "private" in photo_response.headers["cache-control"]
+
+    listed = client.get("/projects")
+    assert listed.status_code == 200
+    assert "Субботник на полигоне" in listed.text
+    assert "Кто работал:" in listed.text
+    assert "Сокол" in listed.text
+    assert "Барс" in listed.text
+
+    person_page = client.get(f"/people/{sokol_id}")
+    assert person_page.status_code == 200
+    assert "Субботник на полигоне" in person_page.text
+    assert 'class="project-chip" href="/projects/1"' in person_page.text
+
+    # Редактирование: текущие значения, фото и участники отмечены.
+    edit_page = client.get("/projects/1/edit")
+    assert edit_page.status_code == 200
+    assert "Текущая фотография" in edit_page.text
+    assert f'name="person_ids" value="{sokol_id}" checked' in edit_page.text
+    assert f'name="person_ids" value="{bars_id}" checked' in edit_page.text
+    edit_token = extract_csrf(edit_page.text)
+
+    # Ошибка с новым фото не меняет проект и не оставляет лишний файл.
+    response = client.post(
+        "/projects/1/edit",
+        data=project_data(
+            edit_token,
+            title="   ",
+            description="Новое описание",
+            person_ids=[str(bars_id)],
+        ),
+        files={"photo": ("new.gif", GIF_BYTES, "image/gif")},
+    )
+    assert response.status_code == 400
+    assert "Укажите название проекта" in response.text
+    assert "Новое описание" in response.text
+    assert db.get_project(1)["title"] == "Субботник на полигоне"
+    assert db.get_project(1)["photo_filename"] == old_photo
+    assert old_photo_path.exists()
+    assert [p.name for p in photos_dir.iterdir()] == [old_photo]
+    assert db.list_project_revisions(1) == []
+
+    # Замена фото, описания и списка участников.
+    response = client.post(
+        "/projects/1/edit",
+        data=project_data(
+            edit_token,
+            title="Субботник завершён",
+            description="Собрали мусор, покрасили ограждение и вывезли ветки.",
+            person_ids=[str(bars_id)],
+        ),
+        files={"photo": ("new.gif", GIF_BYTES, "image/gif")},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == "/projects/1"
+
+    project = db.get_project(1)
+    new_photo = project["photo_filename"]
+    assert new_photo and new_photo.endswith(".gif")
+    assert new_photo != old_photo
+    assert not old_photo_path.exists()
+    assert (photos_dir / new_photo).read_bytes() == GIF_BYTES
+    assert [p["nickname"] for p in project["participants"]] == ["Барс"]
+
+    detail = client.get("/projects/1")
+    assert "Проект изменён" in detail.text
+    assert "Субботник завершён" in detail.text
+    assert "вывезли ветки" in detail.text
+    assert f'src="/projects/1/photo?v={new_photo}"' in detail.text
+
+    revisions = db.list_project_revisions(1)
+    assert len(revisions) == 1
+    assert revisions[0]["title"] == "Субботник на полигоне"
+    assert revisions[0]["participants"] == ["Барс", "Сокол"]
+    assert revisions[0]["had_photo"] is True
+    assert revisions[0]["action"] == "edited"
+
+    # Без изменений история не растёт.
+    unchanged = project_data(
+        edit_token,
+        title="Субботник завершён",
+        description="Собрали мусор, покрасили ограждение и вывезли ветки.",
+        person_ids=[str(bars_id)],
+    )
+    # Браузер отправляет multipart даже без выбранного файла.
+    response = client.post(
+        "/projects/1/edit",
+        data=unchanged,
+        files={"photo": ("", b"", "application/octet-stream")},
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    assert "Изменений нет" in response.text
+    assert len(db.list_project_revisions(1)) == 1
+    assert db.get_project(1)["photo_filename"] == new_photo
+
+    # Удаление фотографии.
+    remove_data = dict(unchanged)
+    remove_data["remove_photo"] = "1"
+    response = client.post("/projects/1/edit", data=remove_data, follow_redirects=True)
+    assert response.status_code == 200
+    assert "Проект изменён" in response.text
+    assert db.get_project(1)["photo_filename"] is None
+    assert not (photos_dir / new_photo).exists()
+    revisions = db.list_project_revisions(1)
+    assert len(revisions) == 2
+    assert revisions[0]["had_photo"] is True
+    assert 'src="/projects/1/photo' not in response.text
+
+    # Снова добавляем фото и мягко удаляем проект.
+    response = client.post(
+        "/projects/1/edit",
+        data=unchanged,
+        files={"photo": ("again.png", PNG_BYTES, "image/png")},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    final_photo = db.get_project(1)["photo_filename"]
+    assert final_photo and final_photo.endswith(".png")
+    assert (photos_dir / final_photo).exists()
+
+    response = client.post(
+        "/projects/1/delete",
+        data={"csrf_token": edit_token},
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    assert "Проект удалён" in response.text
+    assert "Проектов пока нет" in response.text
+    assert "Субботник завершён" not in response.text
+    assert db.get_project(1) is None
+    assert client.get("/projects/1").status_code == 404
+    assert client.get("/projects/1/photo").status_code == 404
+    assert client.get("/projects/1/edit").status_code == 404
+
+    revisions = db.list_project_revisions(1)
+    assert [revision["action"] for revision in revisions] == [
+        "deleted",
+        "edited",
+        "edited",
+        "edited",
+    ]
+    assert revisions[0]["title"] == "Субботник завершён"
+    assert revisions[0]["had_photo"] is True
+    assert revisions[0]["participants"] == ["Барс"]
+
+
+def test_participant_projects_visibility_photos_and_access(app, admin, db):
+    sokol_id = db.create_person("Сокол", "@sokol")
+    bars_id = db.create_person("Барс", "@bars")
+    volk_id = db.create_person("Волк", "@volk")
+    user_id = db.create_user("sokol_acc", "password123", "@sokol_acc")
+    db.approve_user(user_id, admin["id"], mode="existing", person_id=sokol_id)
+
+    photos_dir = app.state.project_photos_dir
+    own_photo = "own-photo.png"
+    hidden_photo = "hidden-photo.png"
+    (photos_dir / own_photo).write_bytes(PNG_BYTES)
+    (photos_dir / hidden_photo).write_bytes(PNG_BYTES)
+
+    own_id = db.create_project(
+        "Свой проект",
+        "Описание своего проекта",
+        TODAY,
+        [sokol_id, bars_id],
+        admin["id"],
+        photo_filename=own_photo,
+    )
+    hidden_id = db.create_project(
+        "Чужой проект",
+        "Секретное описание чужого проекта",
+        TODAY,
+        [volk_id],
+        admin["id"],
+        photo_filename=hidden_photo,
+    )
+
+    with TestClient(app) as user_client, TestClient(app) as pending_client, TestClient(
+        app
+    ) as anon_client:
+        login_user(user_client, "sokol_acc", "password123")
+
+        home = user_client.get("/my")
+        assert home.status_code == 200
+        assert "Мои проекты" in home.text
+        assert "Свой проект" in home.text
+        assert "Описание своего проекта" in home.text
+        assert "Барс" in home.text
+        assert "Сокол" in home.text
+        assert "Чужой проект" not in home.text
+        assert "Волк" not in home.text
+        assert 'href="/projects"' in home.text
+
+        listed = user_client.get("/projects")
+        assert listed.status_code == 200
+        assert "Свой проект" in listed.text
+        assert "Кто работал:" in listed.text
+        assert "Барс" in listed.text
+        assert "Чужой проект" not in listed.text
+        assert "Волк" not in listed.text
+        assert "Изменить" not in listed.text
+        assert "Удалить" not in listed.text
+        assert "Новый проект" not in listed.text
+
+        detail = user_client.get(f"/projects/{own_id}")
+        assert detail.status_code == 200
+        assert "Свой проект" in detail.text
+        assert "Описание своего проекта" in detail.text
+        assert "Кто работал" in detail.text
+        assert "Сокол" in detail.text
+        assert "Барс" in detail.text
+        assert "Волк" not in detail.text
+        assert "Редактировать" not in detail.text
+        assert "Удалить" not in detail.text
+        assert "История изменений" not in detail.text
+        assert "Создал(а)" not in detail.text
+        assert f'src="/projects/{own_id}/photo?v={own_photo}"' in detail.text
+
+        own_photo_response = user_client.get(f"/projects/{own_id}/photo")
+        assert own_photo_response.status_code == 200
+        assert own_photo_response.content == PNG_BYTES
+
+        hidden_detail = user_client.get(f"/projects/{hidden_id}")
+        assert hidden_detail.status_code == 404
+        assert "Секретное описание чужого проекта" not in hidden_detail.text
+        assert user_client.get(f"/projects/{hidden_id}/photo").status_code == 404
+
+        # Админские действия по проектам закрыты для участника.
+        for path in (
+            "/projects/new",
+            f"/projects/{own_id}/edit",
+            f"/projects/{hidden_id}/edit",
+        ):
+            response = user_client.get(path, follow_redirects=False)
+            assert response.status_code == 303
+            assert response.headers["location"] == "/login"
+        token = extract_csrf(listed.text)
+        response = user_client.post(
+            f"/projects/{own_id}/delete",
+            data={"csrf_token": token},
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        assert response.headers["location"] == "/login"
+        assert db.get_project(own_id) is not None
+
+        # Заявка на подтверждении не показывает проекты.
+        register_user(pending_client, "pending_acc", "password123", "@pending_acc")
+        pending_page = pending_client.get("/projects")
+        assert pending_page.status_code == 200
+        assert "после подтверждения заявки" in pending_page.text
+        assert "Свой проект" not in pending_page.text
+        assert pending_client.get(f"/projects/{own_id}").status_code == 404
+        assert pending_client.get(f"/projects/{own_id}/photo").status_code == 404
+
+        # Без входа проекты недоступны.
+        for path in ("/projects", f"/projects/{own_id}", f"/projects/{own_id}/photo"):
+            response = anon_client.get(path, follow_redirects=False)
+            assert response.status_code == 303
+            assert response.headers["location"] == "/login"

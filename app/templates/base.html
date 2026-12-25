@@ -23,6 +23,7 @@
     </a>
     <nav class="nav" aria-label="Основная навигация">
       <a href="/people" class="nav__link {% if current_path.startswith('/people') or current_path.startswith('/entries') %}is-active{% endif %}">Люди</a>
+      <a href="/projects" class="nav__link {% if current_path.startswith('/projects') %}is-active{% endif %}">Проекты</a>
       <a href="/categories" class="nav__link {% if current_path.startswith('/categories') %}is-active{% endif %}">Категории</a>
       <a href="/users" class="nav__link {% if current_path.startswith('/users') %}is-active{% endif %}">
         Пользователи
@@ -50,6 +51,7 @@
     </a>
     <nav class="nav" aria-label="Основная навигация">
       <a href="/my" class="nav__link {% if current_path.startswith('/my') %}is-active{% endif %}">Мои записи</a>
+      <a href="/projects" class="nav__link {% if current_path.startswith('/projects') %}is-active{% endif %}">Проекты</a>
     </nav>
     <div class="userbox">
       <span class="userbox__name" title="Участник">{{ user.login }}</span>

@@ -307,6 +307,120 @@ def test_legacy_telegram_schema_is_migrated(tmp_path):
     assert database.get_entry(entry_id)["person_id"] == 1
 
 
+def test_projects_create_validate_update_history_and_soft_delete(db, admin):
+    sokol_id = db.create_person("Сокол", "@sokol")
+    bars_id = db.create_person("Барс", None)
+
+    with pytest.raises(ValidationError):
+        db.create_project("   ", "Описание", "2026-12-20", [], admin["id"])
+    with pytest.raises(ValidationError):
+        db.create_project("Проект", "   ", "2026-12-20", [], admin["id"])
+    with pytest.raises(ValidationError):
+        db.create_project("Проект", "Описание", "", [], admin["id"])
+    with pytest.raises(ValidationError):
+        db.create_project("Проект", "Описание", "2999-01-01", [], admin["id"])
+    with pytest.raises(ValidationError):
+        db.create_project("Проект", "Описание", "2026-12-20", ["9999"], admin["id"])
+    with pytest.raises(ValidationError):
+        db.create_project("Проект", "Описание", "2026-12-20", ["not-an-id"], admin["id"])
+
+    project_id = db.create_project(
+        "Ремонт класса",
+        "Покрасили стены и собрали мебель",
+        "2026-12-20",
+        [str(bars_id), str(sokol_id), str(sokol_id)],
+        admin["id"],
+        photo_filename="old.png",
+    )
+    project = db.get_project(project_id)
+    assert project["title"] == "Ремонт класса"
+    assert project["description"] == "Покрасили стены и собрали мебель"
+    assert project["event_date"] == "2026-12-20"
+    assert project["photo_filename"] == "old.png"
+    assert project["admin_username"] == "admin"
+    assert [person["nickname"] for person in project["participants"]] == ["Барс", "Сокол"]
+    assert [p["id"] for p in db.list_projects()] == [project_id]
+    assert [p["id"] for p in db.list_projects_for_person(sokol_id)] == [project_id]
+    assert [p["id"] for p in db.list_projects_for_person(bars_id)] == [project_id]
+
+    third_id = db.create_person("Волк", None)
+    assert db.list_projects_for_person(third_id) == []
+
+    result = db.update_project(
+        project_id,
+        admin["id"],
+        "Ремонт класса",
+        "Покрасили стены, собрали мебель и проверили свет",
+        "2026-12-20",
+        [str(sokol_id)],
+        photo_filename="new.jpg",
+    )
+    assert result == {"changed": True, "old_photo": "old.png"}
+    project = db.get_project(project_id)
+    assert project["photo_filename"] == "new.jpg"
+    assert [person["nickname"] for person in project["participants"]] == ["Сокол"]
+    assert db.list_projects_for_person(bars_id) == []
+
+    unchanged = db.update_project(
+        project_id,
+        admin["id"],
+        "Ремонт класса",
+        "Покрасили стены, собрали мебель и проверили свет",
+        "2026-12-20",
+        [str(sokol_id)],
+    )
+    assert unchanged == {"changed": False, "old_photo": "new.jpg"}
+
+    result = db.update_project(
+        project_id,
+        admin["id"],
+        "Ремонт класса",
+        "Покрасили стены, собрали мебель и проверили свет",
+        "2026-12-20",
+        [],
+        remove_photo=True,
+    )
+    assert result == {"changed": True, "old_photo": "new.jpg"}
+    project = db.get_project(project_id)
+    assert project["photo_filename"] is None
+    assert project["participants"] == []
+
+    revisions = db.list_project_revisions(project_id)
+    assert [revision["action"] for revision in revisions] == ["edited", "edited"]
+    assert revisions[0]["participants"] == ["Сокол"]
+    assert revisions[0]["had_photo"] is True
+    assert revisions[0]["title"] == "Ремонт класса"
+    assert revisions[0]["admin_username"] == "admin"
+    assert revisions[1]["participants"] == ["Барс", "Сокол"]
+    assert revisions[1]["had_photo"] is True
+    assert revisions[1]["description"] == "Покрасили стены и собрали мебель"
+
+    db.delete_project(project_id, admin["id"])
+    assert db.get_project(project_id) is None
+    assert db.list_projects() == []
+    assert db.list_projects_for_person(sokol_id) == []
+    revisions = db.list_project_revisions(project_id)
+    assert [revision["action"] for revision in revisions] == ["deleted", "edited", "edited"]
+    assert revisions[0]["participants"] == []
+    assert revisions[0]["had_photo"] is False
+
+    with pytest.raises(ValidationError):
+        db.update_project(
+            project_id, admin["id"], "Нельзя", "Проект удалён", "2026-12-20", []
+        )
+    with pytest.raises(ValidationError):
+        db.delete_project(project_id, admin["id"])
+
+
+def test_project_title_and_description_limits(db, admin):
+    with pytest.raises(ValidationError):
+        db.create_project("я" * 121, "Описание", "2026-12-20", [], admin["id"])
+    with pytest.raises(ValidationError):
+        db.create_project("Проект", "я" * 4001, "2026-12-20", [], admin["id"])
+    with pytest.raises(ValidationError):
+        db.create_project("Проект\nс переводом", "Описание", "2026-12-20", [], admin["id"])
+
+
 def test_backup_creates_readable_copy(db, admin, tmp_path):
     db.create_person("Сокол", None)
     destination = tmp_path / "backups" / "copy.db"

@@ -54,6 +54,22 @@
   {% endif %}
 </section>
 
+<section class="my-projects" aria-label="Мои проекты">
+  <div class="section-head">
+    <h2>Мои проекты</h2>
+    <span class="muted">{{ projects|length }} всего</span>
+  </div>
+  {% if projects %}
+    {% set can_manage = False %}
+    {% include "_project_cards.html" %}
+  {% else %}
+    <div class="empty empty--feed">
+      <strong>Проектов пока нет</strong>
+      <p>Здесь появятся совместные работы, к которым вас прикрепит администратор. Там будет видно, кто ещё работал над проектом.</p>
+    </div>
+  {% endif %}
+</section>
+
 <section class="feed" aria-label="Мои записи">
   <div class="section-head">
     <h2>Мои записи</h2>

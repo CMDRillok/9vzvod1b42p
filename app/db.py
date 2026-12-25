@@ -1,22 +1,26 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 
 from .security import hash_password, verify_password
 from .validation import (
     ValidationError,
     normalize_telegram_url,
     parse_event_date,
+    parse_project_date,
     parse_sign,
     validate_admin_username,
     validate_category_name,
     validate_entry_text,
     validate_nickname,
     validate_password,
+    validate_project_description,
+    validate_project_title,
     validate_telegram_username,
     validate_user_login,
 )
@@ -103,6 +107,48 @@ CREATE TABLE IF NOT EXISTS entry_revisions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_revisions_entry ON entry_revisions(entry_id);
+
+CREATE TABLE IF NOT EXISTS projects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL,
+    event_date TEXT NOT NULL,
+    photo_filename TEXT,
+    admin_id INTEGER NOT NULL REFERENCES admins(id),
+    created_at TEXT NOT NULL,
+    updated_at TEXT,
+    deleted_at TEXT,
+    deleted_by INTEGER REFERENCES admins(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_projects_active
+    ON projects(deleted_at, event_date DESC, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS project_people (
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+    added_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, person_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_project_people_person
+    ON project_people(person_id, project_id);
+
+CREATE TABLE IF NOT EXISTS project_revisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    changed_by INTEGER NOT NULL REFERENCES admins(id),
+    changed_at TEXT NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('edited', 'deleted')),
+    title TEXT NOT NULL,
+    description TEXT NOT NULL,
+    event_date TEXT NOT NULL,
+    participants TEXT NOT NULL,
+    had_photo INTEGER NOT NULL CHECK (had_photo IN (0, 1))
+);
+
+CREATE INDEX IF NOT EXISTS idx_project_revisions_project
+    ON project_revisions(project_id);
 """
 
 
@@ -834,6 +880,330 @@ class Database:
             "minus_count": minus,
             "by_category": by_category,
         }
+
+    # -------------------------------------------------------------------- projects
+
+    @staticmethod
+    def _normalize_person_ids(person_ids: object) -> list[int]:
+        if person_ids is None:
+            raw: list[object] = []
+        elif isinstance(person_ids, (str, int)):
+            raw = [person_ids]
+        else:
+            try:
+                raw = list(person_ids)  # type: ignore[arg-type]
+            except TypeError as exc:
+                raise ValidationError("Выберите участников из списка.") from exc
+        normalized: set[int] = set()
+        for item in raw:
+            if item is None or (isinstance(item, str) and not item.strip()):
+                continue
+            try:
+                person_id = int(item)
+            except (TypeError, ValueError) as exc:
+                raise ValidationError("Выберите участников из списка.") from exc
+            if person_id <= 0:
+                raise ValidationError("Выберите участников из списка.")
+            normalized.add(person_id)
+        return sorted(normalized)
+
+    @staticmethod
+    def _validate_project_fields(
+        conn: sqlite3.Connection,
+        title: str,
+        description: str,
+        event_date: str,
+        person_ids: object,
+    ) -> tuple[str, str, str, list[int]]:
+        clean_title = validate_project_title(title)
+        clean_description = validate_project_description(description)
+        clean_date = parse_project_date(event_date)
+        clean_person_ids = Database._normalize_person_ids(person_ids)
+        for person_id in clean_person_ids:
+            exists = conn.execute(
+                "SELECT id FROM people WHERE id = ?", (person_id,)
+            ).fetchone()
+            if exists is None:
+                raise ValidationError("Выбранный участник не найден.")
+        return clean_title, clean_description, clean_date, clean_person_ids
+
+    @staticmethod
+    def _project_people_map(
+        conn: sqlite3.Connection, project_ids: list[int]
+    ) -> dict[int, list[dict[str, Any]]]:
+        if not project_ids:
+            return {}
+        placeholders = ",".join("?" for _ in project_ids)
+        rows = conn.execute(
+            f"""
+            SELECT pp.project_id, p.id, p.nickname, p.telegram_url
+            FROM project_people pp
+            JOIN people p ON p.id = pp.person_id
+            WHERE pp.project_id IN ({placeholders})
+            ORDER BY p.nickname COLLATE NOCASE, p.id
+            """,
+            tuple(project_ids),
+        ).fetchall()
+        grouped: dict[int, list[dict[str, Any]]] = {project_id: [] for project_id in project_ids}
+        for row in rows:
+            grouped[int(row["project_id"])].append(
+                {
+                    "id": int(row["id"]),
+                    "nickname": row["nickname"],
+                    "telegram_url": row["telegram_url"],
+                }
+            )
+        return grouped
+
+    def _hydrate_projects(
+        self, conn: sqlite3.Connection, rows: Iterable[sqlite3.Row]
+    ) -> list[dict[str, Any]]:
+        projects = [dict(row) for row in rows]
+        people_map = self._project_people_map(conn, [p["id"] for p in projects])
+        for project in projects:
+            project["participants"] = people_map.get(project["id"], [])
+        return projects
+
+    @staticmethod
+    def _active_project_row(
+        conn: sqlite3.Connection, project_id: int
+    ) -> sqlite3.Row | None:
+        return conn.execute(
+            """
+            SELECT p.*, a.username AS admin_username
+            FROM projects p
+            JOIN admins a ON a.id = p.admin_id
+            WHERE p.id = ? AND p.deleted_at IS NULL
+            """,
+            (project_id,),
+        ).fetchone()
+
+    @staticmethod
+    def _record_project_revision(
+        conn: sqlite3.Connection,
+        project: dict[str, Any],
+        *,
+        admin_id: int,
+        changed_at: str,
+        action: str,
+    ) -> None:
+        participants = [person["nickname"] for person in project["participants"]]
+        conn.execute(
+            """
+            INSERT INTO project_revisions(
+                project_id, changed_by, changed_at, action,
+                title, description, event_date, participants, had_photo
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                project["id"],
+                admin_id,
+                changed_at,
+                action,
+                project["title"],
+                project["description"],
+                project["event_date"],
+                json.dumps(participants, ensure_ascii=False),
+                1 if project["photo_filename"] else 0,
+            ),
+        )
+
+    def create_project(
+        self,
+        title: str,
+        description: str,
+        event_date: str,
+        person_ids: object,
+        admin_id: int,
+        *,
+        photo_filename: str | None = None,
+    ) -> int:
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            clean_title, clean_description, clean_date, clean_person_ids = (
+                self._validate_project_fields(conn, title, description, event_date, person_ids)
+            )
+            now = utc_now_iso()
+            cur = conn.execute(
+                """
+                INSERT INTO projects(
+                    title, description, event_date, photo_filename, admin_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    clean_title,
+                    clean_description,
+                    clean_date,
+                    photo_filename,
+                    admin_id,
+                    now,
+                ),
+            )
+            project_id = int(cur.lastrowid)
+            if clean_person_ids:
+                conn.executemany(
+                    """
+                    INSERT INTO project_people(project_id, person_id, added_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    [(project_id, person_id, now) for person_id in clean_person_ids],
+                )
+            return project_id
+
+    def get_project(self, project_id: int) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = self._active_project_row(conn, project_id)
+            if row is None:
+                return None
+            return self._hydrate_projects(conn, [row])[0]
+
+    def list_projects(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT p.*, a.username AS admin_username
+                FROM projects p
+                JOIN admins a ON a.id = p.admin_id
+                WHERE p.deleted_at IS NULL
+                ORDER BY p.event_date DESC, p.created_at DESC, p.id DESC
+                """
+            ).fetchall()
+            return self._hydrate_projects(conn, rows)
+
+    def list_projects_for_person(self, person_id: int) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT p.*, a.username AS admin_username
+                FROM projects p
+                JOIN admins a ON a.id = p.admin_id
+                JOIN project_people mine ON mine.project_id = p.id AND mine.person_id = ?
+                WHERE p.deleted_at IS NULL
+                ORDER BY p.event_date DESC, p.created_at DESC, p.id DESC
+                """,
+                (person_id,),
+            ).fetchall()
+            return self._hydrate_projects(conn, rows)
+
+    def update_project(
+        self,
+        project_id: int,
+        admin_id: int,
+        title: str,
+        description: str,
+        event_date: str,
+        person_ids: object,
+        *,
+        photo_filename: str | None = None,
+        remove_photo: bool = False,
+    ) -> dict[str, Any]:
+        """Обновляет проект и сохраняет прежнюю версию в истории."""
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            old_row = self._active_project_row(conn, project_id)
+            if old_row is None:
+                raise ValidationError("Проект не найден или уже удалён.")
+            old = self._hydrate_projects(conn, [old_row])[0]
+            clean_title, clean_description, clean_date, clean_person_ids = (
+                self._validate_project_fields(conn, title, description, event_date, person_ids)
+            )
+            old_person_ids = sorted(person["id"] for person in old["participants"])
+            old_photo = old["photo_filename"]
+            if photo_filename:
+                new_photo = photo_filename
+            elif remove_photo:
+                new_photo = None
+            else:
+                new_photo = old_photo
+            unchanged = (
+                old["title"] == clean_title
+                and old["description"] == clean_description
+                and old["event_date"] == clean_date
+                and old_person_ids == clean_person_ids
+                and old_photo == new_photo
+            )
+            if unchanged:
+                return {"changed": False, "old_photo": old_photo}
+
+            now = utc_now_iso()
+            self._record_project_revision(
+                conn, old, admin_id=admin_id, changed_at=now, action="edited"
+            )
+            conn.execute(
+                """
+                UPDATE projects
+                SET title = ?, description = ?, event_date = ?, photo_filename = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    clean_title,
+                    clean_description,
+                    clean_date,
+                    new_photo,
+                    now,
+                    project_id,
+                ),
+            )
+            if old_person_ids != clean_person_ids:
+                conn.execute(
+                    "DELETE FROM project_people WHERE project_id = ?", (project_id,)
+                )
+                conn.executemany(
+                    """
+                    INSERT INTO project_people(project_id, person_id, added_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    [
+                        (project_id, person_id, now)
+                        for person_id in clean_person_ids
+                    ],
+                )
+            return {"changed": True, "old_photo": old_photo}
+
+    def delete_project(self, project_id: int, admin_id: int) -> None:
+        """Мягко удаляет проект, сохраняя его последнюю версию в истории."""
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            old_row = self._active_project_row(conn, project_id)
+            if old_row is None:
+                raise ValidationError("Проект не найден или уже удалён.")
+            old = self._hydrate_projects(conn, [old_row])[0]
+            now = utc_now_iso()
+            self._record_project_revision(
+                conn, old, admin_id=admin_id, changed_at=now, action="deleted"
+            )
+            conn.execute(
+                """
+                UPDATE projects
+                SET deleted_at = ?, deleted_by = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (now, admin_id, now, project_id),
+            )
+
+    def list_project_revisions(self, project_id: int) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT r.*, a.username AS admin_username
+                FROM project_revisions r
+                JOIN admins a ON a.id = r.changed_by
+                WHERE r.project_id = ?
+                ORDER BY r.id DESC
+                """,
+                (project_id,),
+            ).fetchall()
+        revisions: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            try:
+                parsed = json.loads(item["participants"])
+            except (TypeError, ValueError):
+                parsed = []
+            item["participants"] = parsed if isinstance(parsed, list) else []
+            item["had_photo"] = bool(item["had_photo"])
+            revisions.append(item)
+        return revisions
 
     # ---------------------------------------------------------------------- backup
 

@@ -1,0 +1,50 @@
+<div class="projects-grid">
+  {% for project in projects %}
+  <article class="project-card" id="project-{{ project.id }}">
+    <a class="project-card__media" href="/projects/{{ project.id }}" aria-label="Открыть проект «{{ project.title }}»">
+      {% if project.photo_filename %}
+        <img src="/projects/{{ project.id }}/photo?v={{ project.photo_filename }}" alt="Фотография проекта «{{ project.title }}»" loading="lazy">
+      {% else %}
+        <span class="project-card__placeholder" aria-hidden="true">
+          <span class="brand__mark">9×42</span>
+          <span>Проект</span>
+        </span>
+      {% endif %}
+    </a>
+    <div class="project-card__body">
+      <div class="project-card__head">
+        <div>
+          <h3><a href="/projects/{{ project.id }}">{{ project.title }}</a></h3>
+          <time class="entry__date" datetime="{{ project.event_date }}">{{ project.event_date|date_ru }}</time>
+        </div>
+        <span class="badge badge--category">{{ project.participants|length }} участн.</span>
+      </div>
+      <p class="project-card__desc">{{ project.description }}</p>
+      <div class="project-people">
+        <span class="project-people__label">Кто работал:</span>
+        <div class="person-tags">
+          {% for person in project.participants %}
+            {% if can_manage %}
+              <a class="person-tag" href="/people/{{ person.id }}">{{ person.nickname }}</a>
+            {% else %}
+              <span class="person-tag">{{ person.nickname }}</span>
+            {% endif %}
+          {% else %}
+            <span class="muted">пока никто не прикреплён</span>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="project-card__actions">
+        <a class="btn btn--ghost btn--small" href="/projects/{{ project.id }}">Открыть проект</a>
+        {% if can_manage %}
+        <a class="btn btn--ghost btn--small" href="/projects/{{ project.id }}/edit">Изменить</a>
+        <form method="post" action="/projects/{{ project.id }}/delete" data-confirm="Удалить проект «{{ project.title }}»? Он исчезнет из списков и кабинетов участников, но останется в истории изменений.">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="btn btn--ghost btn--danger btn--small" type="submit">Удалить</button>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+  </article>
+  {% endfor %}
+</div>

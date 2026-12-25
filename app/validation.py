@@ -7,6 +7,9 @@ from urllib.parse import urlparse
 MAX_NICKNAME_LENGTH = 64
 MAX_CATEGORY_LENGTH = 48
 MAX_ENTRY_TEXT_LENGTH = 2000
+MAX_PROJECT_TITLE_LENGTH = 120
+MAX_PROJECT_DESCRIPTION_LENGTH = 4000
+MAX_PROJECT_PHOTO_BYTES = 5 * 1024 * 1024
 MAX_TELEGRAM_URL_LENGTH = 255
 MAX_ADMIN_USERNAME_LENGTH = 32
 MIN_PASSWORD_LENGTH = 8
@@ -154,6 +157,62 @@ def parse_event_date(value: str, *, today: date | None = None) -> str:
     if parsed > today:
         raise ValidationError("Дата записи не может быть в будущем.")
     return parsed.isoformat()
+
+
+def validate_project_title(value: str) -> str:
+    title = (value or "").strip()
+    if not title:
+        raise ValidationError("Укажите название проекта.")
+    if len(title) > MAX_PROJECT_TITLE_LENGTH:
+        raise ValidationError(
+            f"Название проекта не должно быть длиннее {MAX_PROJECT_TITLE_LENGTH} символов."
+        )
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in title):
+        raise ValidationError("Название проекта не должно содержать управляющие символы.")
+    return title
+
+
+def validate_project_description(value: str) -> str:
+    description = (value or "").strip()
+    if not description:
+        raise ValidationError("Добавьте описание проекта.")
+    if len(description) > MAX_PROJECT_DESCRIPTION_LENGTH:
+        raise ValidationError(
+            "Описание проекта не должно быть длиннее "
+            f"{MAX_PROJECT_DESCRIPTION_LENGTH} символов."
+        )
+    return description
+
+
+def parse_project_date(value: str, *, today: date | None = None) -> str:
+    today = today or date.today()
+    raw = (value or "").strip()
+    if not raw:
+        raise ValidationError("Укажите дату проекта.")
+    try:
+        parsed = date.fromisoformat(raw)
+    except ValueError as exc:
+        raise ValidationError("Укажите дату проекта в формате ГГГГ-ММ-ДД.") from exc
+    if parsed.year < 2000:
+        raise ValidationError(
+            "Дата проекта выглядит слишком старой. Укажите дату начиная с 2000 года."
+        )
+    if parsed > today:
+        raise ValidationError("Дата проекта не может быть в будущем.")
+    return parsed.isoformat()
+
+
+def detect_project_photo_extension(data: bytes) -> str:
+    """Проверяет сигнатуру изображения и возвращает безопасное расширение файла."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return ".gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    raise ValidationError("Фотография должна быть в формате JPEG, PNG, WebP или GIF.")
 
 
 def format_date_ru(value: str | None) -> str:

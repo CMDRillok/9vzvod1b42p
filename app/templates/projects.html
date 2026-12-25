@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Проекты — Журнал вклада{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <p class="eyebrow">{% if can_manage %}Совместная работа{% else %}Личный кабинет{% endif %}</p>
+    <h1>Проекты</h1>
+    {% if can_manage %}
+      <p class="muted">Совместные работы взвода: описание, фотография и все, кто участвовал. Участники видят проекты, к которым прикреплены.</p>
+    {% else %}
+      <p class="muted">Совместные работы, в которых вы участвовали. На странице проекта — описание, фотография и все, кто работал.</p>
+    {% endif %}
+  </div>
+  {% if can_manage %}
+    <a class="btn btn--primary" href="/projects/new">+ Новый проект</a>
+  {% endif %}
+</div>
+
+{% if pending %}
+  <div class="alert alert--info">Проекты появятся здесь после подтверждения заявки администратором.</div>
+{% elif projects %}
+  {% include "_project_cards.html" %}
+{% else %}
+  <div class="empty empty--feed">
+    {% if can_manage %}
+      <strong>Проектов пока нет</strong>
+      <p>Создайте первый проект, добавьте описание, фотографию и прикрепите людей, которые над ним работали.</p>
+      <a class="btn btn--primary" href="/projects/new">Создать проект</a>
+    {% else %}
+      <strong>Вы пока не участвуете в проектах</strong>
+      <p>Когда администратор прикрепит вас к совместной работе, она появится здесь и в разделе «Мои проекты».</p>
+    {% endif %}
+  </div>
+{% endif %}
+{% endblock %}

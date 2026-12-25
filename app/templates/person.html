@@ -57,6 +57,25 @@
   {% endif %}
 </section>
 
+<section class="card person-projects" aria-label="Проекты человека">
+  <div class="section-head">
+    <h2>Проекты</h2>
+    <span class="muted">{{ projects|length }} всего</span>
+  </div>
+  {% if projects %}
+  <div class="project-chip-list">
+    {% for project in projects %}
+    <a class="project-chip" href="/projects/{{ project.id }}">
+      <strong>{{ project.title }}</strong>
+      <span class="muted">{{ project.event_date|date_ru }} · участников: {{ project.participants|length }}</span>
+    </a>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="muted">Человек пока не прикреплён ни к одному проекту.</p>
+  {% endif %}
+</section>
+
 <div class="person-layout">
   <aside class="person-aside">
     <section class="card binding-card" id="account">
@@ -72,7 +91,7 @@
             <span class="badge badge--warning">Ожидает подтверждения</span>
           {% endif %}
         </p>
-        <p class="binding-text muted">В личном кабинете участник видит только свои записи и сводку.</p>
+        <p class="binding-text muted">В личном кабинете участник видит только свои записи, сводку и проекты, где участвует.</p>
         <a class="btn btn--ghost btn--small" href="/users">Управление пользователями</a>
       {% else %}
         <p class="binding-text muted">Аккаунт ещё не привязан. Участник регистрируется на сайте сам, а администратор подтверждает заявку в разделе «Пользователи».</p>

@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}{{ heading }} — Проекты — Журнал вклада{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <a class="back" href="{{ cancel_url }}">← Назад</a>
+    <h1>{{ heading }}</h1>
+    <p class="muted">Добавьте название, дату, описание и фотографию, затем отметьте всех, кто работал над проектом.</p>
+  </div>
+</div>
+
+<section class="card card--narrow project-form-card">
+  {% if errors %}
+  <div class="alert alert--error" role="alert">
+    {% for error in errors %}<div>{{ error }}</div>{% endfor %}
+  </div>
+  {% endif %}
+  <form method="post" action="{{ form_action }}" enctype="multipart/form-data" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field">
+      <span>Название проекта</span>
+      <input class="input" type="text" name="title" value="{{ title }}" maxlength="120" required autofocus placeholder="Например, Ремонт учебного класса">
+    </label>
+    <label class="field">
+      <span>Дата проекта</span>
+      <input class="input" type="date" name="event_date" value="{{ event_date }}" max="{{ today }}" required>
+    </label>
+    <label class="field">
+      <span>Описание</span>
+      <textarea class="input" name="description" rows="7" maxlength="4000" required placeholder="Что сделали, где и в чём заключалась совместная работа">{{ description }}</textarea>
+      <small>До 4000 символов. Описание увидят администраторы и участники проекта.</small>
+    </label>
+
+    <div class="field">
+      <span>Фотография проекта <em>необязательно</em></span>
+      {% if project and project.photo_filename %}
+      <div class="current-photo">
+        <img src="/projects/{{ project.id }}/photo?v={{ project.photo_filename }}" alt="Текущая фотография проекта «{{ project.title }}»">
+        <div>
+          <small>Текущая фотография. Новый файл заменит её.</small>
+          <label class="checkbox-row">
+            <input type="checkbox" name="remove_photo" value="1" {% if remove_photo %}checked{% endif %}>
+            <span>Удалить текущую фотографию</span>
+          </label>
+        </div>
+      </div>
+      {% endif %}
+      <input class="input input--file" type="file" name="photo" accept="image/jpeg,image/png,image/webp,image/gif">
+      <small>JPEG, PNG, WebP или GIF, размером до 5 МБ.</small>
+    </div>
+
+    <fieldset class="people-picker-field">
+      <legend>Кто работал над проектом <span class="muted">({{ selected_ids|length }} выбрано)</span></legend>
+      {% if people %}
+      <div class="people-picker">
+        {% for person in people %}
+        <label class="person-check">
+          <input type="checkbox" name="person_ids" value="{{ person.id }}" {% if person.id|string in selected_ids %}checked{% endif %}>
+          <span class="avatar">{{ person.nickname[:1]|upper }}</span>
+          <span>{{ person.nickname }}</span>
+        </label>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="hint">Людей пока нет. Проект можно создать и прикрепить участников позже — сначала добавьте людей в разделе «Люди».</p>
+      {% endif %}
+    </fieldset>
+
+    <div class="form-actions">
+      <button class="btn btn--primary" type="submit">{{ submit_label }}</button>
+      <a class="btn btn--ghost" href="{{ cancel_url }}">Отмена</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

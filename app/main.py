@@ -3,7 +3,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Form, HTTPException, Request
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -13,11 +13,23 @@ from starlette.middleware.sessions import SessionMiddleware
 from .config import Settings, load_settings
 from .db import Database
 from .security import new_csrf_token
-from .validation import ValidationError, format_date_ru, sign_label
+from .validation import (
+    MAX_PROJECT_PHOTO_BYTES,
+    ValidationError,
+    detect_project_photo_extension,
+    format_date_ru,
+    sign_label,
+)
 
 APP_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = APP_DIR / "templates"
 STATIC_DIR = APP_DIR / "static"
+PROJECT_PHOTO_TYPES = {
+    ".jpg": "image/jpeg",
+    ".png": "image/png",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+}
 
 
 def format_datetime_ru(value: str | None) -> str:
@@ -44,6 +56,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or load_settings()
     db = Database(settings.db_path)
     db.initialize()
+    project_photos_dir = settings.db_path.parent / "project_photos"
+    project_photos_dir.mkdir(parents=True, exist_ok=True)
 
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
     templates.env.filters["date_ru"] = format_date_ru
@@ -58,6 +72,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.db = db
+    app.state.project_photos_dir = project_photos_dir
 
     app.add_middleware(
         SessionMiddleware,
@@ -235,6 +250,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "revisions": db.list_revisions_by_person(person["id"]),
             "categories": db.list_categories(),
             "account": db.get_user_by_person_id(person["id"]),
+            "projects": db.list_projects_for_person(person["id"]),
             "form": form,
             "errors": errors or [],
             "today": date.today().isoformat(),
@@ -258,6 +274,88 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "form_action": f"/entries/{entry['id']}/edit",
             "cancel_url": f"/people/{person['id']}#entry-{entry['id']}",
         }
+
+    def project_form_context(
+        *,
+        mode: str,
+        project: dict[str, Any] | None = None,
+        title: str = "",
+        description: str = "",
+        event_date: str = "",
+        person_ids: list[str] | None = None,
+        remove_photo: bool = False,
+        errors: list[str] | None = None,
+    ) -> dict[str, Any]:
+        is_edit = mode == "edit" and project is not None
+        return {
+            "mode": mode,
+            "project": project,
+            "heading": "Редактировать проект" if is_edit else "Новый проект",
+            "submit_label": "Сохранить изменения" if is_edit else "Создать проект",
+            "form_action": f"/projects/{project['id']}/edit" if is_edit else "/projects/new",
+            "cancel_url": f"/projects/{project['id']}" if is_edit else "/projects",
+            "title": title,
+            "description": description,
+            "event_date": event_date or date.today().isoformat(),
+            "people": db.list_people(),
+            "selected_ids": [str(item) for item in (person_ids or [])],
+            "remove_photo": remove_photo,
+            "errors": errors or [],
+            "today": date.today().isoformat(),
+        }
+
+    async def read_project_photo(photo: UploadFile | None) -> tuple[bytes, str] | None:
+        if photo is None or not (photo.filename or "").strip():
+            if photo is not None:
+                await photo.close()
+            return None
+        try:
+            data = await photo.read(MAX_PROJECT_PHOTO_BYTES + 1)
+        finally:
+            await photo.close()
+        if not data:
+            raise ValidationError("Файл фотографии пуст.")
+        if len(data) > MAX_PROJECT_PHOTO_BYTES:
+            limit_mb = MAX_PROJECT_PHOTO_BYTES // (1024 * 1024)
+            raise ValidationError(
+                f"Фотография больше {limit_mb} МБ. Выберите файл поменьше."
+            )
+        extension = detect_project_photo_extension(data)
+        return data, extension
+
+    def save_project_photo(data: bytes, extension: str) -> str:
+        filename = f"{secrets.token_hex(16)}{extension}"
+        target = project_photos_dir / filename
+        try:
+            target.write_bytes(data)
+        except OSError as exc:
+            target.unlink(missing_ok=True)
+            raise ValidationError(
+                "Не удалось сохранить фотографию. Попробуйте ещё раз."
+            ) from exc
+        return filename
+
+    def delete_project_photo(filename: str | None) -> None:
+        if not filename or Path(filename).name != filename:
+            return
+        (project_photos_dir / filename).unlink(missing_ok=True)
+
+    def resolve_project_access(
+        request: Request,
+    ) -> tuple[str, dict[str, Any] | None, dict[str, Any] | None]:
+        admin = get_session_admin(request)
+        if admin is not None:
+            request.state.admin = admin
+            return "admin", admin, None
+        user = get_session_user(request)
+        if user is None:
+            raise AuthRequired()
+        if user["status"] == "blocked":
+            request.session.clear()
+            add_flash(request, "Аккаунт заблокирован. Обратитесь к администратору.", "error")
+            raise UserAuthRequired()
+        request.state.user = user
+        return "user", None, user
 
     # ------------------------------------------------------------- error handlers
 
@@ -475,7 +573,263 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "person": person,
                 "summary": db.get_person_summary(person["id"]),
                 "entries": db.list_entries(person["id"]),
+                "projects": db.list_projects_for_person(person["id"]),
             },
+        )
+
+    # ------------------------------------------------------------------- projects
+
+    @app.get("/projects")
+    def projects_page(request: Request):
+        admin = get_session_admin(request)
+        if admin is not None:
+            request.state.admin = admin
+            return render(
+                request,
+                "projects.html",
+                {
+                    "projects": db.list_projects(),
+                    "viewer_role": "admin",
+                    "can_manage": True,
+                    "pending": False,
+                },
+            )
+        user = get_session_user(request)
+        if user is None:
+            raise AuthRequired()
+        if user["status"] == "blocked":
+            request.session.clear()
+            add_flash(request, "Аккаунт заблокирован. Обратитесь к администратору.", "error")
+            raise UserAuthRequired()
+        request.state.user = user
+        pending = user["status"] != "active" or user["person_id"] is None
+        projects = (
+            []
+            if pending
+            else db.list_projects_for_person(int(user["person_id"]))
+        )
+        return render(
+            request,
+            "projects.html",
+            {
+                "projects": projects,
+                "viewer_role": "user",
+                "can_manage": False,
+                "pending": pending,
+            },
+        )
+
+    @app.get("/projects/new")
+    def project_new_page(request: Request, admin: AdminDep):
+        return render(
+            request,
+            "project_form.html",
+            project_form_context(mode="new"),
+        )
+
+    @app.post("/projects/new")
+    async def project_new_submit(
+        request: Request,
+        admin: AdminDep,
+        title: str = Form(""),
+        description: str = Form(""),
+        event_date: str = Form(""),
+        person_ids: list[str] = Form([]),
+        photo: UploadFile | None = File(None),
+        csrf_token: str = Form(""),
+    ):
+        require_csrf(request, csrf_token)
+        saved_photo: str | None = None
+        try:
+            upload = await read_project_photo(photo)
+            if upload is not None:
+                saved_photo = save_project_photo(*upload)
+            project_id = db.create_project(
+                title,
+                description,
+                event_date,
+                person_ids,
+                admin["id"],
+                photo_filename=saved_photo,
+            )
+        except ValidationError as exc:
+            delete_project_photo(saved_photo)
+            return render(
+                request,
+                "project_form.html",
+                project_form_context(
+                    mode="new",
+                    title=title,
+                    description=description,
+                    event_date=event_date,
+                    person_ids=person_ids,
+                    errors=[str(exc)],
+                ),
+                status_code=400,
+            )
+        except BaseException:
+            delete_project_photo(saved_photo)
+            raise
+        add_flash(request, "Проект создан.")
+        return RedirectResponse(f"/projects/{project_id}", status_code=303)
+
+    @app.get("/projects/{project_id}/edit")
+    def project_edit_page(request: Request, project_id: int, admin: AdminDep):
+        project = db.get_project(project_id)
+        if project is None:
+            raise HTTPException(status_code=404)
+        return render(
+            request,
+            "project_form.html",
+            project_form_context(
+                mode="edit",
+                project=project,
+                title=project["title"],
+                description=project["description"],
+                event_date=project["event_date"],
+                person_ids=[str(p["id"]) for p in project["participants"]],
+            ),
+        )
+
+    @app.post("/projects/{project_id}/edit")
+    async def project_edit_submit(
+        request: Request,
+        project_id: int,
+        admin: AdminDep,
+        title: str = Form(""),
+        description: str = Form(""),
+        event_date: str = Form(""),
+        person_ids: list[str] = Form([]),
+        remove_photo: str = Form(""),
+        photo: UploadFile | None = File(None),
+        csrf_token: str = Form(""),
+    ):
+        require_csrf(request, csrf_token)
+        project = db.get_project(project_id)
+        if project is None:
+            raise HTTPException(status_code=404)
+        saved_photo: str | None = None
+        try:
+            upload = await read_project_photo(photo)
+            if upload is not None:
+                saved_photo = save_project_photo(*upload)
+            result = db.update_project(
+                project_id,
+                admin["id"],
+                title,
+                description,
+                event_date,
+                person_ids,
+                photo_filename=saved_photo,
+                remove_photo=bool(remove_photo),
+            )
+        except ValidationError as exc:
+            delete_project_photo(saved_photo)
+            return render(
+                request,
+                "project_form.html",
+                project_form_context(
+                    mode="edit",
+                    project=project,
+                    title=title,
+                    description=description,
+                    event_date=event_date,
+                    person_ids=person_ids,
+                    remove_photo=bool(remove_photo),
+                    errors=[str(exc)],
+                ),
+                status_code=400,
+            )
+        except BaseException:
+            delete_project_photo(saved_photo)
+            raise
+        updated = db.get_project(project_id)
+        if saved_photo and (updated is None or updated["photo_filename"] != saved_photo):
+            delete_project_photo(saved_photo)
+        if result["old_photo"] and (
+            updated is None or result["old_photo"] != updated["photo_filename"]
+        ):
+            delete_project_photo(result["old_photo"])
+        if result["changed"]:
+            add_flash(
+                request,
+                "Проект изменён. Предыдущая версия сохранена в истории.",
+            )
+        else:
+            add_flash(request, "Изменений нет.", "info")
+        return RedirectResponse(f"/projects/{project_id}", status_code=303)
+
+    @app.post("/projects/{project_id}/delete")
+    def project_delete_submit(
+        request: Request,
+        project_id: int,
+        admin: AdminDep,
+        csrf_token: str = Form(""),
+    ):
+        require_csrf(request, csrf_token)
+        try:
+            db.delete_project(project_id, admin["id"])
+        except ValidationError as exc:
+            add_flash(request, str(exc), "error")
+        else:
+            add_flash(
+                request,
+                "Проект удалён. Он скрыт из списка и личных кабинетов; история сохранена.",
+                "warning",
+            )
+        return RedirectResponse("/projects", status_code=303)
+
+    @app.get("/projects/{project_id}")
+    def project_page(request: Request, project_id: int):
+        viewer_role, admin, user = resolve_project_access(request)
+        project = db.get_project(project_id)
+        if project is None:
+            raise HTTPException(status_code=404)
+        if viewer_role == "user":
+            assert user is not None
+            if user["status"] != "active" or user["person_id"] is None:
+                raise HTTPException(status_code=404)
+            attached_ids = {int(person["id"]) for person in project["participants"]}
+            if int(user["person_id"]) not in attached_ids:
+                raise HTTPException(status_code=404)
+        can_manage = viewer_role == "admin"
+        return render(
+            request,
+            "project.html",
+            {
+                "project": project,
+                "can_manage": can_manage,
+                "viewer_role": viewer_role,
+                "revisions": (
+                    db.list_project_revisions(project_id) if can_manage else []
+                ),
+            },
+        )
+
+    @app.get("/projects/{project_id}/photo")
+    def project_photo(request: Request, project_id: int):
+        viewer_role, admin, user = resolve_project_access(request)
+        project = db.get_project(project_id)
+        if project is None:
+            raise HTTPException(status_code=404)
+        if viewer_role == "user":
+            assert user is not None
+            if user["status"] != "active" or user["person_id"] is None:
+                raise HTTPException(status_code=404)
+            attached_ids = {int(person["id"]) for person in project["participants"]}
+            if int(user["person_id"]) not in attached_ids:
+                raise HTTPException(status_code=404)
+        filename = project["photo_filename"]
+        if not filename or Path(filename).name != filename:
+            raise HTTPException(status_code=404)
+        path = project_photos_dir / filename
+        if not path.is_file():
+            raise HTTPException(status_code=404)
+        media_type = PROJECT_PHOTO_TYPES.get(path.suffix.lower(), "application/octet-stream")
+        return FileResponse(
+            path,
+            media_type=media_type,
+            headers={"Cache-Control": "private, no-cache"},
         )
 
     # -------------------------------------------------------------------- people

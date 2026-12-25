@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}{{ project.title }} — Проекты — Журнал вклада{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <a class="back" href="/projects">← К проектам</a>
+    <p class="eyebrow">Проект</p>
+    <h1>{{ project.title }}</h1>
+    <div class="profile-meta">
+      <time datetime="{{ project.event_date }}">{{ project.event_date|date_ru }}</time>
+      <span class="dot">·</span>
+      <span>{{ project.participants|length }} участн.</span>
+      {% if project.photo_filename %}<span class="dot">·</span><span>есть фотография</span>{% endif %}
+    </div>
+  </div>
+  {% if can_manage %}
+  <div class="profile-head__actions">
+    <a class="btn btn--ghost" href="/projects/{{ project.id }}/edit">Редактировать</a>
+    <form method="post" action="/projects/{{ project.id }}/delete" data-confirm="Удалить проект «{{ project.title }}»? Он исчезнет из списков и кабинетов участников, но останется в истории изменений.">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="btn btn--ghost btn--danger" type="submit">Удалить проект</button>
+    </form>
+  </div>
+  {% endif %}
+</div>
+
+<article class="project-detail">
+  {% if project.photo_filename %}
+  <div class="project-detail__photo">
+    <img src="/projects/{{ project.id }}/photo?v={{ project.photo_filename }}" alt="Фотография проекта «{{ project.title }}»">
+  </div>
+  {% endif %}
+  <div class="project-detail__body">
+    <h2>Описание</h2>
+    <div class="project-description">{{ project.description }}</div>
+    {% if can_manage %}
+    <p class="project-detail__meta">Создал(а) {{ project.admin_username }} · {{ project.created_at|datetime_ru }}{% if project.updated_at %} · изменено {{ project.updated_at|datetime_ru }}{% endif %}</p>
+    {% endif %}
+  </div>
+</article>
+
+<section class="project-participants" aria-label="Участники проекта">
+  <div class="section-head">
+    <h2>Кто работал</h2>
+    <span class="muted">{{ project.participants|length }} всего</span>
+  </div>
+  {% if project.participants %}
+  <div class="participants-grid">
+    {% for person in project.participants %}
+      {% if can_manage %}
+      <a class="participant" href="/people/{{ person.id }}">
+        <span class="avatar">{{ person.nickname[:1]|upper }}</span>
+        <span class="participant__text">
+          <strong>{{ person.nickname }}</strong>
+          {% if person.telegram_url %}<small>{{ person.telegram_url|replace('https://', '') }}</small>{% endif %}
+        </span>
+      </a>
+      {% else %}
+      <div class="participant">
+        <span class="avatar">{{ person.nickname[:1]|upper }}</span>
+        <span class="participant__text">
+          <strong>{{ person.nickname }}</strong>
+        </span>
+      </div>
+      {% endif %}
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="empty empty--feed">
+    <strong>Участники пока не прикреплены</strong>
+    {% if can_manage %}<p>Откройте редактирование проекта и отметьте людей, которые над ним работали.</p>{% endif %}
+  </div>
+  {% endif %}
+</section>
+
+{% if can_manage %}
+<section class="card project-history" aria-label="История изменений проекта">
+  <h2>История изменений <span class="muted heading-count">{{ revisions|length }}</span></h2>
+  {% if revisions %}
+  <ul class="history__list">
+    {% for rev in revisions %}
+    <li>
+      <div class="history__meta">
+        {{ rev.changed_at|datetime_ru }} · {{ rev.admin_username }} · {% if rev.action == 'deleted' %}удаление{% else %}изменение{% endif %}
+      </div>
+      <div class="history__old">
+        {{ rev.title }} · {{ rev.event_date|date_ru }} · {% if rev.had_photo %}с фотографией{% else %}без фотографии{% endif %}
+      </div>
+      <div class="history__old">
+        Участники: {% if rev.participants %}{{ rev.participants|join(', ') }}{% else %}не указаны{% endif %}
+      </div>
+      <div class="history__text">{{ rev.description }}</div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="muted">Проект ещё не редактировали и не удаляли — история появится после изменений.</p>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

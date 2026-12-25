@@ -1209,6 +1209,16 @@ def test_participant_proofs_submission_validation_photos_and_access(app, admin, 
         assert "Без проекта — самостоятельный пруф" in form_page.text
         assert 'name="photos"' in form_page.text
         assert "multiple" in form_page.text
+        assert "data-photo-paste" in form_page.text
+        assert "data-photo-input" in form_page.text
+        assert 'data-max-photos="5"' in form_page.text
+        assert "data-photo-list" in form_page.text
+        assert "data-photo-status" in form_page.text
+        assert "<kbd>Ctrl</kbd> + <kbd>V</kbd>" in form_page.text
+        script = user_client.get("/static/app.js")
+        assert script.status_code == 200
+        assert 'addEventListener("paste"' in script.text
+        assert "DataTransfer" in script.text
         token = extract_csrf(form_page.text)
 
         # Без CSRF пруф не создаётся и файл не сохраняется.

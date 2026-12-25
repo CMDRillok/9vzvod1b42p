@@ -426,6 +426,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ),
             "comment": comment,
             "errors": errors or [],
+            "max_photos": MAX_PROOF_PHOTOS,
         }
 
     def resolve_viewer(

@@ -33,11 +33,16 @@
       <textarea class="input" name="comment" rows="5" maxlength="2000" placeholder="Что именно подтверждают фотографии: этап работы, задача, приказ…">{{ comment }}</textarea>
       <small>До 2000 символов.</small>
     </label>
-    <label class="field">
-      <span>Фотографии <em>обязательно, от 1 до 5</em></span>
-      <input class="input input--file" type="file" name="photos" accept="image/jpeg,image/png,image/webp,image/gif" multiple required>
-      <small>JPEG, PNG, WebP или GIF. Каждая фотография — до 5 МБ. Можно выбрать сразу несколько файлов.</small>
-    </label>
+    <div class="field" data-photo-paste data-max-photos="{{ max_photos }}">
+      <span id="proof-photos-label">Фотографии <em>обязательно, от 1 до {{ max_photos }}</em></span>
+      <div class="paste-zone">
+        <input id="proof-photos" class="input input--file" type="file" name="photos" accept="image/jpeg,image/png,image/webp,image/gif" multiple required data-photo-input aria-labelledby="proof-photos-label" aria-describedby="proof-photos-hint">
+        <p class="paste-zone__hint" id="proof-photos-hint">Скопируйте изображение и нажмите <kbd>Ctrl</kbd> + <kbd>V</kbd> (на Mac — <kbd>⌘</kbd> + <kbd>V</kbd>) в любом месте страницы — файл добавится к выбранным. Можно вставлять несколько раз.</p>
+        <ul class="paste-files" data-photo-list aria-live="polite" hidden></ul>
+        <p class="paste-status" data-photo-status aria-live="polite" hidden></p>
+      </div>
+      <small>JPEG, PNG, WebP или GIF. Каждая фотография — до 5 МБ, всего до {{ max_photos }}. Можно выбрать сразу несколько файлов.</small>
+    </div>
     <div class="form-actions">
       <button class="btn btn--primary" type="submit">Отправить на проверку</button>
       <a class="btn btn--ghost" href="/proofs">Отмена</a>

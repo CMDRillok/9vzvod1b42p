@@ -2180,6 +2180,93 @@ a.participant:hover {
   max-width: 780px;
 }
 
+.paste-zone {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px;
+  border: 1px dashed #c9bea9;
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+}
+
+.paste-zone__hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  line-height: 1.55;
+}
+
+.paste-zone__hint kbd {
+  display: inline-block;
+  min-width: 1.5em;
+  padding: 1px 5px;
+  border: 1px solid #cfc8ba;
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: #fff;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 700;
+  line-height: 1.35;
+  text-align: center;
+}
+
+.paste-files {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.paste-files[hidden],
+.paste-status[hidden] {
+  display: none;
+}
+
+.paste-files li {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 9px;
+  border: 1px solid var(--line-soft);
+  border-radius: 7px;
+  background: #fff;
+  color: var(--ink);
+  font-size: 0.83rem;
+}
+
+.paste-files li span {
+  overflow-wrap: anywhere;
+}
+
+.paste-files li small {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+
+.paste-status {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.paste-status--ok {
+  color: var(--plus-dark);
+  font-weight: 600;
+}
+
+.paste-status--error {
+  color: var(--minus-dark);
+  font-weight: 600;
+}
+
 /* ---------------------------------------------------------------------- error */
 
 .error-page {
